@@ -32,7 +32,7 @@ The values are for a 0.4 mm nozzle, 0.45 mm line width, 0.2 mm layers, a calibra
 | Tight fit, location | 0.1 mm to 0.15 mm |
 | Sliding or turning fit | 0.2 mm to 0.3 mm |
 | Loose fit, print-in-place | 0.4 mm to 0.5 mm |
-| Vertical holes | The printed hole is approximately 0.1 mm to 0.15 mm too small. Increase the modeled Ø by this value. By default, the hole compensation of the slicer is off |
+| Vertical holes | Measure a test coupon. Adjust the CAD diameter or slicer compensation to get the specified hole diameter |
 | Horizontal holes | The holes become a little elliptical in Z. Ream important holes, or make them vertical |
 
 The first layers become wider (elephant foot). The Prusa profiles compensate 0.2 mm (`elefant_foot_compensation`). But also chamfer the bed edges of mating faces by 0.4 mm to 0.5 mm.
@@ -43,10 +43,12 @@ The first layers become wider (elephant foot). The Prusa profiles compensate 0.2
 |---|---|---|
 | Heat-set insert M3 (short) | Ø 4.0 mm to 4.2 mm, depth = insert length + 0.5 mm | Wall around the insert: 1.6 mm or more (4 perimeters or more). This is the strongest method for assemblies that you open many times |
 | Heat-set insert M4 / M5 | Ø 5.6 / 6.4 mm | Refer to the data from the supplier |
-| Self-tapping screw into plastic, M3 | Ø 2.5 mm to 2.7 mm pilot hole | Boss outer diameter 7 mm or more. 10 assemblies or less |
+| Self-tapping screw for plastic | Pilot hole larger than the screw core diameter and smaller than the major diameter | Use the screw manufacturer's pilot diameter, boss dimensions, and length of thread engagement |
 | Captive nut M3 | Hex 5.5 mm AF + 0.2 mm to 0.3 mm clearance, slot from the side | Make a bridge above the nut, or pause the print and put the nut in |
-| Through bolt M3 | Ø 3.4 mm clearance | Counterbore Ø 6.5 mm |
+| Through bolt M3 | Ø 3.4 mm clearance (ISO 273 medium series) | The bolt goes freely through the finished hole. Compare the example Ø 6.5 mm counterbore with the screw drawing. [ISO 273](https://www.iso.org/standard/4183.html) |
 | Printed threads | Only M8 or larger, coarse pitch, 0.2 mm clearance | For structural parts, inserts are better |
+
+For a pilot hole, print a test coupon with the same boss geometry, material, orientation, and slicer settings as the part. Measure the hole. Install the specified screw at the specified torque. Examine the boss for cracks and the threads for damage. [EJOT DELTA PT boss design](https://www.ejot.com/medias/sys_master/Industry_Flyer/Industry_Flyer/h11/hc7/9331662782494/EJOT-DELTA-PT-Flyer-08.23-en.pdf#page=1). [Prusa fit guidance](https://help.prusa3d.com/article/modeling-with-3d-printing-in-mind_164135).
 
 If the bolt axis is Z, the clamp force of the bolt pushes **across the layers**. Use washers and a low torque.
 

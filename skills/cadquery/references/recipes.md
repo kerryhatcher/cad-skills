@@ -20,6 +20,8 @@ Full examples for frequent modeling tasks. You can run each example. The reposit
 
 ## 1. Electronics enclosure with screw bosses and lid
 
+The lid has clearance holes. The bosses have pilot holes for 3 mm self-tapping screws for plastic. Use the [pilot hole procedure](design-guidelines.md#pilot-holes-for-printed-plastic) to select the screw. Examine the fit on a test coupon. Compare the countersink dimensions with the screw drawing.
+
 ```python
 import cadquery as cq
 
@@ -27,8 +29,9 @@ import cadquery as cq
 L, W, H = 100.0, 60.0, 35.0      # outer size of the base
 wall = 2.0
 corner_r = 4.0
-boss_d, boss_hole = 7.0, 2.5     # M3 self-tapping pilot
-screw_clear, head_d = 3.4, 6.5
+boss_d = 7.0
+pilot_diameter = 2.4             # Initial CAD diameter for a 3 mm DELTA PT screw.
+clearance_diameter, head_d = 3.4, 6.5
 lid_t = 2.5
 boss_inset = wall + boss_d / 2   # boss centre distance from outer edge
 
@@ -49,7 +52,7 @@ base = (
     .extrude(H - wall - 1.0)
     .faces(">Z[-2]").workplane()                             # boss tops (below the rim)
     .pushPoints(boss_pts)
-    .hole(boss_hole, depth=H - wall - 2)
+    .hole(pilot_diameter, depth=H - wall - 2)
 )
 
 lid = (
@@ -58,7 +61,7 @@ lid = (
     .edges("|Z").fillet(corner_r)
     .faces(">Z").workplane()
     .pushPoints(boss_pts)
-    .cskHole(screw_clear, head_d, 90)
+    .cskHole(clearance_diameter, head_d, 90)
 )
 
 result = (

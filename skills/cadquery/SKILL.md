@@ -49,6 +49,7 @@ Each script of this skill has a PEP 723 header. Thus `uv run <skill-dir>/scripts
    - Units (default mm), the overall envelope and the important dimensions.
    - Fits, clearances and mating parts.
    - The manufacturing method (FDM print, CNC, laser).
+   - For each screw, identify where it goes through a part and where its threads hold. Use the [screw-hole dimensions](references/design-guidelines.md#screw-holes).
 
    If a missing value changes the design, get the value from the user. If not, select an applicable default value and tell the user.
 2. **Start from a template.** Copy `templates/part.py` (one part) or `templates/assembly.py` (many parts). Keep the parameters as top-level literal assignments. Add `assert` statements for combinations that are not possible.

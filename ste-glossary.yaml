@@ -391,6 +391,40 @@ technical_nouns:
     inflections: ["scikit-fems"]
   - word: "screw"
     inflections: ["screws"]
+  - word: "clearance hole"
+    inflections: ["clearance holes"]
+  - word: "pilot hole"
+    inflections: ["pilot holes"]
+  - word: "core diameter"
+  - word: "major diameter"
+  - word: "self-tapping screw"
+    inflections: ["self-tapping screws"]
+  - word: "thread engagement"
+  - word: "tap drill"
+  - word: "tap manufacturer"
+  - word: "tap chamfer"
+  - word: "cutting tap"
+    inflections: ["cutting taps"]
+  - word: "forming tap"
+    inflections: ["forming taps"]
+  - word: "tapped hole"
+    inflections: ["tapped holes"]
+  - word: "thread pitch"
+  - word: "thread depth"
+  - word: "tolerance class"
+  - word: "blind hole"
+    inflections: ["blind holes"]
+  - word: "drill point"
+  - word: "test coupon"
+    inflections: ["test coupons"]
+  - word: "heat-set insert"
+    inflections: ["heat-set inserts"]
+  - word: "slicer compensation"
+  - word: "DELTA PT"
+  - word: "EJOT"
+  - word: "Gühring"
+  - word: "Formlabs"
+  - word: "OSG"
   - word: "script"
     inflections: ["scripts"]
   - word: "seam"
@@ -729,6 +763,8 @@ technical_nouns:
   - word: "byte order mark"
     inflections: ["byte order marks"]
 technical_verbs:
+  - word: "tap"
+    inflections: ["taps", "tapped", "tapping"]
   - word: "build"
     part_of_speech: verb
     status: technical_verbs

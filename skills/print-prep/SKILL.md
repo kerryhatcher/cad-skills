@@ -64,7 +64,7 @@ uv run <skill-dir>/scripts/printability.py part.stl
    - Chamfer the edges on the bed (elephant foot).
    - Use a teardrop or a bridge shape for horizontal holes.
    - Use 45° chamfers, not fillets, on edges that point down.
-   - Add clearances and the holes for inserts.
+   - Measure a test coupon for screw holes. Use the [fastener guidance](references/dfam.md#fasteners) for the specified screw or insert.
 
    Then run the check again.
 6. **Calculate the strength.** Give the `build_dir_model` value from the report to `structural-analysis` (`fea.py --build-dir ...`).
