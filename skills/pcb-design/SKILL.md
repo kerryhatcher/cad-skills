@@ -1,6 +1,8 @@
 ---
 name: pcb-design
 description: Edit a KiCad 10 board project with native schematic edits, check it with ERC, DRC, simulation and export checks, and prepare a neutral manufacturing export. Use for RC and small bare-board designs. Not for SKiDL circuits.
+metadata:
+  version: "1.1.0"
 ---
 
 # pcb-design
@@ -20,6 +22,9 @@ The script `scripts/pcb.py` checks the project and runs the tools. The script ne
 
 Open limits: one measured fixture, one machine, KiCad 10.0.5 only, no supplier qualification, no zone refill inside a GUI update.
 
+For electrical tests of an existing design, read the [electrical test guide](references/electrical-tests.md).
+Use it for circuit unit tests, board tests, firmware tests, or tests of an assembled board.
+
 ## Procedure
 
 1. Read `references/design-workflow.md`. It lists the decisions and the check that closes each one.
@@ -28,7 +33,7 @@ Open limits: one measured fixture, one machine, KiCad 10.0.5 only, no supplier q
 4. Run `uv run scripts/pcb.py erc --project PROJECT`. Repair each unwaived violation.
 5. Update the board from the schematic with `uv run scripts/pcb.py update --project PROJECT --adapter gui --expect FILE`. `FILE` is the identity expectation that you wrote before the edit (see `references/gui-update.md`). Use the manual route for any other board edit, and follow `references/placement-routing.md`.
 6. Run `uv run scripts/pcb.py drc --project PROJECT` (add `--refill-zones` to refill the zones and save the board).
-7. Run `uv run scripts/pcb.py sim --project PROJECT` when `${PROJECT}/simulations/` exists.
+7. Run `uv run scripts/pcb.py sim --project PROJECT` when `${PROJECT}/simulations/` exists. For simulation from the current schematic, use the [electrical test guide](references/electrical-tests.md#circuit-tests-from-the-schematic).
 8. After a board change that the wrapper made, run `uv run scripts/pcb.py interface --project PROJECT --apply --expect EXPECT`. `EXPECT` is the expectation of that operation: `${PROJECT}/out/reports/update.expect.json` (GUI update), `${PROJECT}/out/reports/settings.expect.json` (settings) or `${PROJECT}/out/reports/refill.expect.json` (refill). Otherwise record a review with `interface --record-review`.
 9. Run `uv run scripts/pcb.py export --project PROJECT` after clean ERC and DRC results.
 10. Run `uv run scripts/pcb.py check --project PROJECT --for ready`. Report the exit code and the state. Run `check --for export` after an export to compare the published files with their bound hashes. A refused run keeps its logs under `${PROJECT}/out/history/failures/`. A residual staging directory is a finding (`staging.residual`, exit 1).

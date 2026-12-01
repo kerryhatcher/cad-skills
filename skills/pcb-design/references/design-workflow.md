@@ -8,7 +8,7 @@ Each decision names the record that stores its value and the check that closes i
 | 2 | Circuit topology and values | `${PROJECT}/kicad/board.kicad_sch` | `erc` (no unwaived violation) |
 | 3 | Datasheet and pin-to-pad map | `${PROJECT}/components/part.yaml` (`pin_map`, `datasheet_url`) | `check` (part record validation) |
 | 4 | Power budget | `board.yaml` `electrical_limits` and a hand calculation | Reviewer note in `${PROJECT}/docs/` |
-| 5 | Simulated response | `${PROJECT}/simulations/*.cir` and `${PROJECT}/simulations/assertions.json` | `sim` (each assertion within tolerance) |
+| 5 | Simulated response | `${PROJECT}/simulations/*.cir` and `${PROJECT}/simulations/assertions.json` | `sim` (each assertion within tolerance). For tests from the current schematic, see the [electrical test guide](electrical-tests.md#circuit-tests-from-the-schematic). |
 | 6 | Footprints and placement | `${PROJECT}/kicad/board.kicad_pcb` | `drc` (with schematic parity) |
 | 7 | Routing and copper | `${PROJECT}/kicad/board.kicad_pcb` | `drc` (no unwaived violation) |
 | 8 | Zone fill | `${PROJECT}/kicad/board.kicad_pcb` | `drc --refill-zones` (the command saves the board) |
