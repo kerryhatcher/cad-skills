@@ -1200,6 +1200,192 @@ def test_sym_flatten_reference_and_edge_cases() -> None:
             assert sexp.parse(proc.stdout) == ref_sym, "flattened 74HC165 differs from KiCad 10.0.5 reference"
 
 
+def test_place_moves_rotates_flips_and_preserves_parity() -> None:
+    """pcb.py place moves, rotates and flips footprints, handles repeated sheets, refuses bad refs, and is idempotent."""
+    pcb = load_pcb_module()
+    # Unit check: verify_place_diffs refuses an unlisted footprint or pad-net change.
+    snap_a = pcb.IDN.snapshot_text((TEMPLATE / "kicad/board.kicad_pcb").read_text(encoding="utf-8"))
+    snap_b = json.loads(json.dumps(snap_a))
+    for fp in snap_b["footprints"].values():
+        if fp["reference"] == "R2":
+            fp["at"] = [120, 120, 0]
+    try:
+        pcb.verify_place_diffs(snap_a, snap_b, [{"ref": "R1", "x": 115.0, "y": 106.0, "rotation": 0.0, "side": "top"}])
+        raise AssertionError("an unlisted footprint change must be refused")
+    except pcb.Refusal as err:
+        assert err.code == "place.unexpected_change" and err.status == 1
+
+    # Missing table file and duplicate table reference fail before container launch.
+    with tempfile.TemporaryDirectory(prefix="pcb-place-") as tmp:
+        root = Path(tmp)
+        project = fresh_project(root)
+        miss_tbl = run_pcb(project, "place", "--table", str(root / "no-such.yaml"))
+        assert miss_tbl.returncode == 2 and "cli.input_missing" in miss_tbl.stderr, miss_tbl.stderr
+
+        dup_tbl = root / "dup.yaml"
+        dup_tbl.write_text(yaml.safe_dump([
+            {"ref": "R1", "x": 115, "y": 110, "rotation": 0, "side": "top"},
+            {"ref": "R1", "x": 116, "y": 110, "rotation": 0, "side": "top"},
+        ]), encoding="utf-8")
+        dup_proc = run_pcb(project, "place", "--table", str(dup_tbl))
+        assert dup_proc.returncode == 2 and "place.duplicate_ref" in dup_proc.stderr, dup_proc.stderr
+
+        if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+            print("  skip image portion of test_place_moves_rotates_flips_and_preserves_parity (image absent)")
+            return
+
+        # Missing reference on board is refused with no byte change.
+        before_bytes = (project / "kicad/board.kicad_pcb").read_bytes()
+        missing_ref_tbl = root / "missing.yaml"
+        missing_ref_tbl.write_text(yaml.safe_dump([
+            {"ref": "NO_SUCH_REF", "x": 110, "y": 110, "rotation": 0, "side": "top"},
+        ]), encoding="utf-8")
+        miss_proc = run_pcb(project, "place", "--table", str(missing_ref_tbl))
+        assert miss_proc.returncode == 2 and "place.ref_missing" in miss_proc.stderr, miss_proc.stderr
+        assert (project / "kicad/board.kicad_pcb").read_bytes() == before_bytes
+
+        # Duplicate reference on board is refused with place.duplicate_ref.
+        dup_board_proj = fresh_project(root, name="dup-board")
+        b_path = dup_board_proj / "kicad/board.kicad_pcb"
+        b_path.write_text(b_path.read_text(encoding="utf-8").replace('(property "Reference" "R2"', '(property "Reference" "R1"', 1),
+                          encoding="utf-8")
+        one_tbl = root / "one.yaml"
+        one_tbl.write_text(yaml.safe_dump([{"ref": "R1", "x": 115, "y": 110, "rotation": 0, "side": "top"}]), encoding="utf-8")
+        dup_b_proc = run_pcb(dup_board_proj, "place", "--table", str(one_tbl))
+        assert dup_b_proc.returncode == 2 and "place.duplicate_ref" in dup_b_proc.stderr, dup_b_proc.stderr
+
+        # Move + rotate R1 (90 deg, top) and flip C1 (180 deg, bottom).
+        table = root / "place.yaml"
+        table.write_text(yaml.safe_dump([
+            {"ref": "R1", "x": 116.5, "y": 107.5, "rotation": 90, "side": "top"},
+            {"ref": "C1", "x": 126.0, "y": 119.0, "rotation": 180, "side": "bottom"},
+        ]), encoding="utf-8")
+        p1 = run_pcb(project, "place", "--table", str(table))
+        assert p1.returncode == 0, p1.stdout + p1.stderr
+        assert (project / "out/reports/place.expect.json").is_file()
+        assert any(p.name.endswith(".kicad_pcb") for p in (project / "out/history/boards").iterdir())
+        after_first_bytes = (project / "kicad/board.kicad_pcb").read_bytes()
+        assert after_first_bytes != before_bytes
+
+        snap_after = pcb.IDN.snapshot_text(after_first_bytes.decode("utf-8"))
+        by_ref = {fp["reference"]: fp for fp in snap_after["footprints"].values()}
+        assert by_ref["R1"]["at"] == [116.5, 107.5, 90] and by_ref["R1"]["layer"] == "F.Cu", by_ref["R1"]
+        assert by_ref["C1"]["at"] == [126, 119, 180] and by_ref["C1"]["layer"] == "B.Cu", by_ref["C1"]
+
+        # Second run with the same table changes zero bytes of the board.
+        p2 = run_pcb(project, "place", "--table", str(table))
+        assert p2.returncode == 0, p2.stdout + p2.stderr
+        assert (project / "kicad/board.kicad_pcb").read_bytes() == after_first_bytes
+
+        # DRC schematic parity stays clean (zero schematic_parity findings).
+        run_pcb(project, "drc")
+        drc_binding = json.loads((project / "out/reports/drc.binding.json").read_text())
+        drc_raw = json.loads((project / drc_binding["raw_file"]).read_text())
+        assert drc_raw.get("schematic_parity") == [], drc_raw.get("schematic_parity")
+
+        # Repeated sheet instance: populate an empty board with two instances of channel.kicad_sch, then place both.
+        rep_proj = fresh_project(root, name="repeated")
+        shutil.rmtree(rep_proj / "simulations", ignore_errors=True)
+        sys.path.insert(0, str(SKILL / "scripts"))
+        import sexp
+        import sym_flatten
+
+        board_tree = sexp.parse((rep_proj / "kicad/board.kicad_pcb").read_text(encoding="utf-8"))
+        empty_nodes = [board_tree[0]] + [
+            n for n in board_tree[1:]
+            if not (isinstance(n, list) and n and (str(n[0]) in ("footprint", "segment", "arc", "via", "zone")
+                                                   or (str(n[0]) == "net" and len(n) >= 2 and str(n[1]) != "0")))
+        ]
+        (rep_proj / "kicad/board.kicad_pcb").write_text(sym_flatten.format_sexp(empty_nodes) + "\n", encoding="utf-8")
+        tpl_sch = sexp.parse((TEMPLATE / "kicad/board.kicad_sch").read_text(encoding="utf-8"))
+        r_sym = next(s for s in sexp.children(sexp.child(tpl_sch, "lib_symbols"), "symbol") if str(s[1]) == "Device:R")
+        r_text = sym_flatten.format_sexp(r_sym, indent=2)
+        root_uid = "c8208b3a-2e8e-5af9-989b-713a3ea6e6cb"
+        s1_uid = "11000000-0000-4000-8000-000000000001"
+        s2_uid = "11000000-0000-4000-8000-000000000002"
+        (rep_proj / "kicad/channel.kicad_sch").write_text(f"""(kicad_sch
+\t(version 20260306)
+\t(generator "test")
+\t(generator_version "1.0")
+\t(uuid "22000000-0000-4000-8000-000000000001")
+\t(paper "A4")
+\t(lib_symbols
+\t\t{r_text}
+\t)
+\t(symbol
+\t\t(lib_id "Device:R")
+\t\t(at 100 100 0)
+\t\t(unit 1)
+\t\t(exclude_from_sim no)
+\t\t(in_bom yes)
+\t\t(on_board yes)
+\t\t(dnp no)
+\t\t(uuid "33000000-0000-4000-8000-000000000001")
+\t\t(property "Reference" "R?" (at 100 98 0) (effects (font (size 1.27 1.27))))
+\t\t(property "Value" "4.7k" (at 100 102 0) (effects (font (size 1.27 1.27))))
+\t\t(property "Footprint" "Resistor_SMD:R_0603_1608Metric" (at 100 100 0) (effects (font (size 1.27 1.27)) (hide yes)))
+\t\t(property "Datasheet" "~" (at 100 100 0) (effects (font (size 1.27 1.27)) (hide yes)))
+\t\t(pin "1" (uuid "33000000-0000-4000-8000-000000000011"))
+\t\t(pin "2" (uuid "33000000-0000-4000-8000-000000000012"))
+\t\t(instances
+\t\t\t(project "board"
+\t\t\t\t(path "/{root_uid}/{s1_uid}" (reference "R101") (unit 1))
+\t\t\t\t(path "/{root_uid}/{s2_uid}" (reference "R201") (unit 1))
+\t\t\t)
+\t\t)
+\t)
+\t(embedded_fonts no)
+)
+""", encoding="utf-8")
+        (rep_proj / "kicad/board.kicad_sch").write_text(f"""(kicad_sch
+\t(version 20260306)
+\t(generator "test")
+\t(generator_version "1.0")
+\t(uuid "{root_uid}")
+\t(paper "A4")
+\t(lib_symbols)
+\t(sheet (at 100 40) (size 20 15) (uuid "{s1_uid}")
+\t\t(property "Sheetname" "Ch1" (at 100 38 0) (effects (font (size 1.27 1.27))))
+\t\t(property "Sheetfile" "channel.kicad_sch" (at 100 57 0) (effects (font (size 1.27 1.27))))
+\t\t(instances (project "board" (path "/{root_uid}" (page "2"))))
+\t)
+\t(sheet (at 100 70) (size 20 15) (uuid "{s2_uid}")
+\t\t(property "Sheetname" "Ch2" (at 100 68 0) (effects (font (size 1.27 1.27))))
+\t\t(property "Sheetfile" "channel.kicad_sch" (at 100 87 0) (effects (font (size 1.27 1.27))))
+\t\t(instances (project "board" (path "/{root_uid}" (page "3"))))
+\t)
+\t(sheet_instances (path "/" (page "1")))
+\t(embedded_fonts no)
+)
+""", encoding="utf-8")
+        (rep_proj / "expect").mkdir()
+        (rep_proj / "expect/rep.json").write_text(json.dumps({"differences": [
+            {"op": "added", "class": "footprint", "ident": "R101", "lib_id": "Resistor_SMD:R_0603_1608Metric",
+             "value": "4.7k", "pad_nets": {"1": "unconnected-(R101-Pad1)", "2": "unconnected-(R101-Pad2)"}},
+            {"op": "added", "class": "footprint", "ident": "R201", "lib_id": "Resistor_SMD:R_0603_1608Metric",
+             "value": "4.7k", "pad_nets": {"1": "unconnected-(R201-Pad1)", "2": "unconnected-(R201-Pad2)"}},
+        ]}), encoding="utf-8")
+        u_proc = run_pcb(rep_proj, "update", "--adapter", "gui", "--expect", "expect/rep.json")
+        assert u_proc.returncode == 0, u_proc.stdout + u_proc.stderr
+        rep_tbl = root / "rep-place.yaml"
+        rep_tbl.write_text(yaml.safe_dump([
+            {"ref": "R101", "x": 110, "y": 110, "rotation": 90, "side": "top"},
+            {"ref": "R201", "x": 125, "y": 110, "rotation": 270, "side": "bottom"},
+        ]), encoding="utf-8")
+        rp1 = run_pcb(rep_proj, "place", "--table", str(rep_tbl))
+        assert rp1.returncode == 0, rp1.stdout + rp1.stderr
+        rep_bytes = (rep_proj / "kicad/board.kicad_pcb").read_bytes()
+        rp2 = run_pcb(rep_proj, "place", "--table", str(rep_tbl))
+        assert rp2.returncode == 0 and (rep_proj / "kicad/board.kicad_pcb").read_bytes() == rep_bytes
+        rep_snap = pcb.IDN.snapshot_text(rep_bytes.decode("utf-8"))
+        rep_by_ref = {fp["reference"]: fp for fp in rep_snap["footprints"].values()}
+        assert rep_by_ref["R101"]["path"] != rep_by_ref["R201"]["path"]
+        assert rep_by_ref["R101"]["layer"] == "F.Cu" and rep_by_ref["R201"]["layer"] == "B.Cu"
+        run_pcb(rep_proj, "drc")
+        rep_drc_raw = json.loads((rep_proj / json.loads((rep_proj / "out/reports/drc.binding.json").read_text())["raw_file"]).read_text())
+        assert rep_drc_raw.get("schematic_parity") == [], rep_drc_raw.get("schematic_parity")
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 

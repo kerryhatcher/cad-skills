@@ -17,7 +17,7 @@ The script `scripts/pcb.py` checks the project and runs the tools. The script ne
 | Native schematic (`${PROJECT}/kicad/board.kicad_sch`) with six measured edit kinds: value, add part, remove part, footprint, reorder, no edit | Supported. See `references/native-edit.md`. |
 | New board from an empty schematic | Not supported in this version. Start from `templates/rc-bare-board` and add parts with native edits. |
 | SKiDL generated schematic | Refused. `source.skidl_unsupported`, exit 2. |
-| Netlist import, IPC API, pcbnew updater | Not used. `pcbnew` only reads the board. |
+| Netlist import, IPC API, pcbnew updater | Not used. `pcbnew` writes only in `place` and `route`, each with a whole-board comparison. |
 | GUI update adapter (`update --adapter gui`) | Supported only for the measured image IDs (KiCad 10.0.5, one measured dialog layout). The controller refuses another image ID. See `references/gui-update.md`. |
 | Mechanical fit (`pcb.py mechanical`) for the test fixture `mech-fit-a` | Supported for the fixture only. It uses proxy components. See `references/mechanical-fit.md`. |
 

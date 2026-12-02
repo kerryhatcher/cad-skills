@@ -12,6 +12,7 @@
   uv run scripts/pcb.py drc [--project DIR] [--refill-zones]
   uv run scripts/pcb.py sim [--project DIR]
   uv run scripts/pcb.py settings [--project DIR] [--apply]
+  uv run scripts/pcb.py place --project DIR --table FILE
   uv run scripts/pcb.py update --adapter manual|gui [--project DIR]
 
 Every tool runs in a disposable copy of the input files inside the runtime image. The
@@ -304,7 +305,7 @@ def select_runtime(lock: dict, requested: str | None) -> str:
 
 # Tools that each operation needs on the native route. A missing tool blocks only the operations that use it.
 OP_TOOLS = {"erc": ("kicad-cli",), "drc": ("kicad-cli",), "sim": ("ngspice",), "export": ("kicad-cli", "pcbnew"),
-            "update": ("kicad-cli",), "settings": (), "interface": (), "check": ()}
+            "place": ("pcbnew",), "update": ("kicad-cli",), "settings": (), "interface": (), "check": ()}
 
 
 def native_check(op: str | None = None) -> None:
@@ -1278,6 +1279,178 @@ def cmd_sim(args) -> int:
     return body["exit_code"]
 
 
+PLACE_ROW_FIELDS = {"ref", "x", "y", "rotation", "side"}
+
+
+def load_placement_table(path: Path) -> list[dict]:
+    """Read and validate a YAML footprint placement table."""
+    if not path.is_file():
+        raise Refusal("cli.input_missing", f"{path}: The placement table file is not present.", INVOCATION)
+
+    class _NoDupLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader, node, deep=False):
+        seen_keys = set()
+        for key_node, _ in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in seen_keys:
+                raise yaml.YAMLError(f"duplicate key {key!r}")
+            seen_keys.add(key)
+        return loader.construct_mapping(node, deep=deep)
+
+    _NoDupLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = yaml.load(raw, Loader=_NoDupLoader)  # noqa: S506 - SafeLoader subclass
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+        raise Refusal("place.table_invalid", f"{path}: Cannot parse YAML table: {err}", INVOCATION)
+    if isinstance(data, dict) and set(data) == {"placements"} and isinstance(data["placements"], list):
+        rows = data["placements"]
+    elif isinstance(data, list):
+        rows = data
+    else:
+        raise Refusal("place.table_invalid", f"{path}: The table must be a YAML list of placement rows.", INVOCATION)
+    if not rows:
+        raise Refusal("place.table_invalid", f"{path}: The placement table is empty.", INVOCATION)
+    out = []
+    seen = set()
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or set(row) != PLACE_ROW_FIELDS:
+            raise Refusal("place.table_invalid",
+                          f"{path}: Row {i} must have exactly the fields ref, x, y, rotation and side.", INVOCATION)
+        ref = row["ref"]
+        if not isinstance(ref, str) or not ref.strip() or re.search(r"[\x00-\x1f\x7f]", ref):
+            raise Refusal("place.table_invalid", f"{path}: Row {i} has an invalid reference.", INVOCATION)
+        if ref in seen:
+            raise Refusal("place.duplicate_ref", f"{path}: The reference {ref!r} occurs two times in the table.",
+                          INVOCATION)
+        seen.add(ref)
+        for coord in ("x", "y", "rotation"):
+            val = row[coord]
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                raise Refusal("place.table_invalid", f"{path}: Row {i} field {coord} must be a finite number.",
+                              INVOCATION)
+        side = row["side"]
+        if side not in ("top", "bottom"):
+            raise Refusal("place.table_invalid", f"{path}: Row {i} side must be 'top' or 'bottom'.", INVOCATION)
+        out.append({"ref": ref, "x": float(row["x"]), "y": float(row["y"]),
+                    "rotation": float(row["rotation"]), "side": side})
+    return out
+
+
+def verify_place_diffs(before_snap: dict, after_snap: dict, rows: list[dict]) -> list[dict]:
+    """Ensure only position, rotation and side of the listed footprints changed. Return raw identity differences."""
+    diffs = IDN.differences(before_snap, after_snap)
+    by_ref = {r["ref"]: r for r in rows}
+    listed = set(by_ref)
+    unexpected = []
+    for d in diffs:
+        op, cls, ident, field = d.get("op"), d.get("class"), d.get("ident"), d.get("field")
+        if op == "changed" and cls == "footprint" and ident in listed and field in ("at", "layer"):
+            continue
+        if op == "changed" and cls == "pad" and isinstance(ident, str) and "." in ident:
+            fp_ref = ident.rsplit(".", 1)[0]
+            if fp_ref in listed and field == "at":
+                continue
+        unexpected.append(d)
+    if unexpected:
+        raise Refusal("place.unexpected_change",
+                      f"The placement result changed the board outside listed footprint geometry: {unexpected}",
+                      VIOLATION)
+    after_by_ref = {fp["reference"]: fp for fp in after_snap["footprints"].values()}
+    for ref, row in by_ref.items():
+        fp = after_by_ref.get(ref)
+        if fp is None:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} disappeared after placement.", VIOLATION)
+        want_layer = "B.Cu" if row["side"] == "bottom" else "F.Cu"
+        if fp["layer"] != want_layer:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} is on {fp['layer']}, expected {want_layer}.",
+                          VIOLATION)
+        ax, ay, arot = fp["at"]
+        rot_diff = (float(arot) - row["rotation"] + 180.0) % 360.0 - 180.0
+        if abs(float(ax) - row["x"]) > 1e-3 or abs(float(ay) - row["y"]) > 1e-3 or abs(rot_diff) > 1e-3:
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} ended at {fp['at']}, expected [{row['x']}, {row['y']}, {row['rotation']}].",
+                          VIOLATION)
+    raw_diffs = []
+    for d in diffs:
+        entry = {k: v for k, v in d.items() if v is not None}
+        if entry.get("field"):
+            entry["before"] = json.loads(entry["before"])
+            entry["after"] = json.loads(entry["after"])
+        raw_diffs.append(entry)
+    return raw_diffs
+
+
+def cmd_place(args) -> int:
+    project = project_arg(args.project)
+    rows = load_placement_table(Path(args.table))
+    with PIO.project_lock(project, "place"):
+        image = container_image(project, args.image, getattr(args, "runtime", None), "place")
+        stage, closure = stage_snapshot(project, "place")
+        worker = stage / "worker"
+        worker.mkdir()
+        shutil.copyfile(HERE / "place_footprints.py", worker / "place_footprints.py")
+        (stage / "place-table.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+        argv = ["uv", "run", "--no-project", "--no-config", "--offline", "--python", "/usr/bin/python3",
+                "python", "/worker/place_footprints.py", "/work/" + BOARD, "/work/place-table.json"]
+        try:
+            proc = subprocess.run(container_argv(image, stage, argv, worker=worker),
+                                  capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            raise Refusal("tool.place_timeout", "The placement worker timed out.", TOOL)
+        (stage / "place.stdout").write_text(proc.stdout)
+        (stage / "place.stderr").write_text(proc.stderr)
+        lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        payload = {}
+        if lines:
+            try:
+                payload = json.loads(lines[-1])
+            except ValueError:
+                payload = {}
+        if proc.returncode == 2:
+            raise Refusal(payload.get("code", "place.refused"),
+                          payload.get("message", proc.stderr.strip() or "Placement refused."), INVOCATION)
+        if proc.returncode != 0 or not isinstance(payload, dict) or "changed" not in payload:
+            raise Refusal("tool.place_failed",
+                          payload.get("message", f"The placement worker exited with {proc.returncode}."), TOOL)
+        live = require_file(project, BOARD).read_bytes()
+        new_bytes = (stage / BOARD).read_bytes()
+        try:
+            before_snap = IDN.snapshot_text(live.decode("utf-8"))
+            after_snap = IDN.snapshot_text(new_bytes.decode("utf-8"))
+        except IDN.Unparsed as err:
+            raise Refusal("identity.unparsed", str(err), TOOL)
+        raw_diffs = verify_place_diffs(before_snap, after_snap, rows)
+        if current_closure(project, "place") != closure:
+            raise Refusal("pcb.source_changed", "A source changed during placement. Nothing is published.", VIOLATION)
+        expect = {"differences": raw_diffs}
+        expect_bytes = (json.dumps(expect, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        if not payload["changed"] and new_bytes == live:
+            write_bytes(project, "out/reports/place.expect.json", expect_bytes)
+            print("place: unchanged (0 footprints moved)")
+            return OK
+        history = PIO.confine(project, f"out/history/boards/{sha(live)}.kicad_pcb")
+        history.parent.mkdir(parents=True, exist_ok=True)
+        if not history.exists():
+            with open(history, "xb") as handle:
+                handle.write(live)
+        if require_file(project, BOARD).read_bytes() != live:
+            raise Refusal("board.changed_during_op", "The live board changed during placement.", VIOLATION)
+        write_bytes(project, "out/reports/place.expect.json", expect_bytes)
+        write_bytes(project, BOARD, new_bytes)
+        record_board_change(project, "place", live, new_bytes, expect_bytes)
+        closure = current_closure(project, "place")
+        body = {"status": "pass", "exit_code": OK, "tool_exit": 0, "findings": [], "waived": [], "unwaived": [],
+                "moved": payload["moved"], "unchanged": payload["unchanged"]}
+        publish_report(project, "place", json.dumps(payload, sort_keys=True).encode("utf-8"),
+                       {"table": str(args.table), "count": len(rows)}, closure, image, 0, body,
+                       tool_versions_of(image, "place"))
+    print(f"place: moved {len(payload['moved'])} footprints ({', '.join(payload['moved'])})")
+    return OK
+
+
 def cmd_settings(args) -> int:
     project = project_arg(args.project)
     text = require_file(project, BOARD).read_text(encoding="utf-8")
@@ -2112,6 +2285,10 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.add_argument("--apply", action="store_true")
     p.set_defaults(func=cmd_settings)
+    p = sub.add_parser("place", help="move, rotate and flip existing footprints from a YAML table")
+    common(p)
+    p.add_argument("--table", required=True, help="YAML table with ref, x, y, rotation and side")
+    p.set_defaults(func=cmd_place)
     p = sub.add_parser("export", help="write the neutral exports and run their checks")
     common(p)
     p.add_argument("--dest", default=None, help="a new destination inside the project (default: out/export/)")
