@@ -794,6 +794,60 @@ technical_nouns:
     inflections: ["CDATA sections"]
   - word: "byte order mark"
     inflections: ["byte order marks"]
+  - word: "KiDiff"
+    inflections: []
+  - word: "KiRI"
+    inflections: []
+  - word: "PCBDraw"
+    inflections: []
+  - word: "gerbv"
+    inflections: []
+  - word: "sigrok-cli"
+    inflections: []
+  - word: "JTAG"
+    inflections: []
+  - word: "boundary scan"
+    inflections: []
+  - word: "BSDL"
+    inflections: ["BSDLs"]
+  - word: "IPC-2152"
+    inflections: []
+  - word: "IPC-2221"
+    inflections: []
+  - word: "IPC-D-356"
+    inflections: []
+  - word: "HIL"
+    inflections: []
+  - word: "DFT"
+    inflections: []
+  - word: "ESD"
+    inflections: []
+  - word: "pull-up"
+    inflections: ["pull-ups"]
+  - word: "pull-down"
+    inflections: ["pull-downs"]
+  - word: "open-drain"
+    inflections: []
+  - word: "brownout"
+    inflections: ["brownouts"]
+  - word: "SWD"
+    inflections: []
+  - word: "I2C"
+    inflections: []
+  - word: "SPI"
+    inflections: []
+  - word: "CAN"
+    inflections: []
+  - word: "BGA"
+    inflections: ["BGAs"]
+  - word: "S-expression"
+    inflections: ["S-expressions"]
+  - word: "preflight"
+    inflections: ["preflights"]
+  - word: "flying-probe"
+    inflections: []
+  - word: "bed-of-nails"
+    inflections: []
 technical_verbs:
   - word: "tap"
     inflections: ["taps", "tapped", "tapping"]

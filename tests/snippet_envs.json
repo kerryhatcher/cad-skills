@@ -15,6 +15,7 @@
     "structural-analysis": "cadquery",
     "pcb-design": "pcb",
     "pcb-fab-package": "pcb",
+    "pcb-test-review": "pcb",
     "pcba-design": "pcb"
   }
 }
