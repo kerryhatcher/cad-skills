@@ -1493,6 +1493,48 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
         if b_at[4:] != a_at[4:]:
             raise Refusal("place.unexpected_change", f"Footprint {ref} {label} flags changed.", VIOLATION)
 
+    def _check_fp_arc(b_node: list, a_node: list, is_flipped: bool) -> None:
+        """Verify two fp_arc nodes define the same circular arc after reflection."""
+        def pt(node: list, tag: str) -> tuple[float, float]:
+            c = sexp.child(node, tag)
+            if c is None or len(c) < 3:
+                raise Refusal("place.unexpected_change", f"Footprint {ref} fp_arc missing {tag}.", VIOLATION)
+            return float(c[1]), float(c[2])
+
+        bsx, bsy = pt(b_node, "start")
+        bmx, bmy = pt(b_node, "mid")
+        bex, bey = pt(b_node, "end")
+        if is_flipped:
+            bsy, bmy, bey = -bsy, -bmy, -bey
+        asx, asy = pt(a_node, "start")
+        amx, amy = pt(a_node, "mid")
+        aex, aey = pt(a_node, "end")
+
+        same_order = (abs(asx - bsx) <= 1e-3 and abs(asy - bsy) <= 1e-3
+                      and abs(aex - bex) <= 1e-3 and abs(aey - bey) <= 1e-3)
+        swapped_order = (abs(asx - bex) <= 1e-3 and abs(asy - bey) <= 1e-3
+                         and abs(aex - bsx) <= 1e-3 and abs(aey - bsy) <= 1e-3)
+        if not (same_order or (is_flipped and swapped_order)):
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} fp_arc endpoints moved to {[[asx, asy], [aex, aey]]}.", VIOLATION)
+
+        if abs(amx - bmx) <= 1e-3 and abs(amy - bmy) <= 1e-3:
+            return
+        # Check that a_mid lies on the same circular arc through (bs, bm, be).
+        d = 2.0 * (bsx * (bmy - bey) + bmx * (bey - bsy) + bex * (bsy - bmy))
+        if abs(d) < 1e-9:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} fp_arc midpoint changed.", VIOLATION)
+        bs2, bm2, be2 = bsx * bsx + bsy * bsy, bmx * bmx + bmy * bmy, bex * bex + bey * bey
+        cx = (bs2 * (bmy - bey) + bm2 * (bey - bsy) + be2 * (bsy - bmy)) / d
+        cy = (bs2 * (bex - bmx) + bm2 * (bsx - bex) + be2 * (bmx - bsx)) / d
+        r = math.hypot(bsx - cx, bsy - cy)
+        r_after = math.hypot(amx - cx, amy - cy)
+        cross_b = (bex - bsx) * (bmy - bsy) - (bey - bsy) * (bmx - bsx)
+        cross_a = (bex - bsx) * (amy - bsy) - (bey - bsy) * (amx - bsx)
+        if abs(r_after - r) > 1e-3 or (cross_b * cross_a) <= 0.0:
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} fp_arc midpoint moved off the reflected arc to {[amx, amy]}.", VIOLATION)
+
     def _compare_item(b_node: list, a_node: list, is_flipped: bool, kind: str) -> None:
         if str(b_node[0]) != str(a_node[0]):
             raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} type changed.", VIOLATION)
@@ -1510,6 +1552,8 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
         b_children, a_children = b_node[bi:], a_node[ai:]
         if len(b_children) != len(a_children):
             raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} structure changed.", VIOLATION)
+        if kind == "fp_arc":
+            _check_fp_arc(b_node, a_node, is_flipped)
         for bc, ac in zip(b_children, a_children):
             if not (isinstance(bc, list) and isinstance(ac, list) and bc and ac):
                 b_rest_items.append(bc)
@@ -1519,7 +1563,11 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
             if btag != atag:
                 raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} child {btag} changed to {atag}.",
                               VIOLATION)
-            if btag in ("start", "end", "mid", "center"):
+            if kind == "fp_arc" and btag in ("start", "mid", "end"):
+                if bc[3:] != ac[3:]:
+                    raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} {btag} attributes changed.",
+                                  VIOLATION)
+            elif btag in ("start", "end", "mid", "center"):
                 _check_xy(bc, ac, is_flipped, f"{kind} {btag}")
             elif btag == "pts":
                 if len(bc) != len(ac):
@@ -1550,13 +1598,21 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
         if json.dumps(b_rest_items) != json.dumps(a_rest_items):
             raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} attributes changed.", VIOLATION)
 
-    if len(b_props) != len(a_props):
-        raise Refusal("place.unexpected_change", f"Footprint {ref} property count changed.", VIOLATION)
-    for bp_node, ap_node in zip(b_props, a_props):
+    def _pair_by_uuid(before_items: list[list], after_items: list[list], group_name: str) -> list[tuple[list, list]]:
+        if len(before_items) != len(after_items):
+            raise Refusal("place.unexpected_change", f"Footprint {ref} {group_name} count changed.", VIOLATION)
+        b_uids = [str(u[1]) if (u := sexp.child(n, "uuid")) and len(u) >= 2 else None for n in before_items]
+        a_uids = [str(u[1]) if (u := sexp.child(n, "uuid")) and len(u) >= 2 else None for n in after_items]
+        if all(b_uids) and all(a_uids) and len(set(b_uids)) == len(b_uids) and len(set(a_uids)) == len(a_uids):
+            if set(b_uids) != set(a_uids):
+                raise Refusal("place.unexpected_change", f"Footprint {ref} {group_name} UUID set changed.", VIOLATION)
+            a_map = dict(zip(a_uids, after_items))
+            return [(bn, a_map[uid]) for uid, bn in zip(b_uids, before_items)]
+        return list(zip(before_items, after_items))
+
+    for bp_node, ap_node in _pair_by_uuid(b_props, a_props, "property"):
         _compare_item(bp_node, ap_node, flipped, "property")
-    if len(b_gfx) != len(a_gfx):
-        raise Refusal("place.unexpected_change", f"Footprint {ref} graphic count changed.", VIOLATION)
-    for bg_node, ag_node in zip(b_gfx, a_gfx):
+    for bg_node, ag_node in _pair_by_uuid(b_gfx, a_gfx, "graphic"):
         _compare_item(bg_node, ag_node, flipped, str(bg_node[0]))
 
 

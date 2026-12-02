@@ -1521,6 +1521,69 @@ def test_place_verify_board_refuses_mutations():
         clr[1] = "0.2"
     assert_refused(with_r1_mutation(mut_setup), "board setup")
 
+    # 9. Permitted fp_arc flip exchanges start and end while reflecting Y; an unswapped or shifted arc is refused.
+    def add_arc(t, fp, start_xy, mid_xy, end_xy, layer_name):
+        fp.append([
+            "fp_arc",
+            ["start", str(start_xy[0]), str(start_xy[1])],
+            ["mid", str(mid_xy[0]), str(mid_xy[1])],
+            ["end", str(end_xy[0]), str(end_xy[1])],
+            ["stroke", ["width", "0.12"], ["type", "solid"]],
+            ["layer", pcb.sexp.Quoted(layer_name)],
+            ["uuid", pcb.sexp.Quoted("12345678-1234-4123-8123-123456789abc")],
+        ])
+
+    def build_arc_board(side_bottom: bool, start_xy, mid_xy, end_xy):
+        t = pcb.sexp.parse(base_text)
+        fp = next(n for n in t[1:] if isinstance(n, list) and n and str(n[0]) == "footprint"
+                  and str(pcb.prop(n, "Reference")) == "R1")
+        if side_bottom:
+            pcb.sexp.child(fp, "layer")[1] = pcb.sexp.Quoted("B.Cu")
+            for c in fp[2:]:
+                if not isinstance(c, list) or not c:
+                    continue
+                tag = str(c[0])
+                if tag == "pad":
+                    pat = pcb.sexp.child(c, "at")
+                    pat[2] = str(-float(pat[2]))
+                    lays = pcb.sexp.child(c, "layers")
+                    for idx in range(1, len(lays)):
+                        s = str(lays[idx])
+                        if s.startswith("F."):
+                            lays[idx] = pcb.sexp.Quoted("B." + s[2:])
+                elif tag in ("property", "fp_text"):
+                    pat = pcb.sexp.child(c, "at")
+                    if pat is not None:
+                        pat[2] = str(-float(pat[2]))
+                    lay = pcb.sexp.child(c, "layer")
+                    if lay and str(lay[1]).startswith("F."):
+                        lay[1] = pcb.sexp.Quoted("B." + str(lay[1])[2:])
+                    eff = pcb.sexp.child(c, "effects")
+                    if eff is not None:
+                        eff.append(["justify", "mirror"])
+                elif tag.startswith("fp_"):
+                    lay = pcb.sexp.child(c, "layer")
+                    if lay and str(lay[1]).startswith("F."):
+                        lay[1] = pcb.sexp.Quoted("B." + str(lay[1])[2:])
+                    for sub in c[1:]:
+                        if isinstance(sub, list) and sub and str(sub[0]) in ("start", "end", "mid", "center"):
+                            sub[2] = str(-float(sub[2]))
+        add_arc(t, fp, start_xy, mid_xy, end_xy, "B.SilkS" if side_bottom else "F.SilkS")
+        return sym_flatten.format_sexp(t) + "\n"
+
+    arc_before = build_arc_board(False, (4.81, -1.33), (3.81, -0.33), (2.81, -1.33))
+    arc_flipped_ok = build_arc_board(True, (2.81, 1.33), (3.81, 0.33), (4.81, 1.33))
+    arc_flipped_bad_end = build_arc_board(True, (2.81, 1.33), (3.81, 0.33), (5.81, 1.33))
+    arc_flipped_bad_mid = build_arc_board(True, (2.81, 1.33), (3.81, 2.33), (4.81, 1.33))
+    flip_row = [{"ref": "R1", "x": rx, "y": ry, "rotation": rang, "side": "bottom"}]
+    pcb.verify_place_board(arc_before, arc_flipped_ok, flip_row)
+    for label, bad_board in (("shifted arc endpoint", arc_flipped_bad_end), ("complementary arc mid", arc_flipped_bad_mid)):
+        try:
+            pcb.verify_place_board(arc_before, bad_board, flip_row)
+            raise AssertionError(f"verify_place_board accepted {label}")
+        except pcb.Refusal as err:
+            assert err.code == "place.unexpected_change", (label, err.code)
+
 
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
