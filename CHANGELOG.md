@@ -6,6 +6,18 @@ The version is the version of the `cad-skills` plugin.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-02
+
+### Added
+
+- `pcb-design` 1.2.0: Add `pcb.py init --project DIR --supplier-profile FILE [--image REF] [--dry-run]` to make and validate the seven project records for an existing KiCad board.
+- `pcb-design` 1.2.0: Document supplier profile selection, dimension drawing extraction (`pdftotext` and `pdftoppm`) and project-local libraries in `references/design-workflow.md`.
+- `pcb-design` 1.2.0: Add optional `lifecycle_checked` to `part.schema.json` in `contracts/` and all skill copies. Report `part.lifecycle_warning` in `pcb.py check` for `nrnd` and `obsolete` parts. The warning does not stop readiness.
+
+### Changed
+
+- `pcb-design` 1.2.0: Point the missing-lock message of `pcb.py env` to `pcb.py init --project DIR`.
+
 ## [1.2.1] - 2026-12-02
 
 ### Added
@@ -82,7 +94,8 @@ First release of the Claude Code plugin and marketplace. The plugin `cad-skills`
 - Convert all documentation, code comments and messages to ASD-STE100 Simplified Technical English (#2).
 - Add CI with actions pinned to commit hashes.
 
-[Unreleased]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/kerryhatcher/cad-skills/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/kerryhatcher/cad-skills/compare/7776382...88fe5d3
 [1.1.0]: https://github.com/kerryhatcher/cad-skills/commit/7776382

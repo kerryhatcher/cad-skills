@@ -6,6 +6,7 @@
 """Checks and tool runs for a KiCad board project. The CLI never designs a circuit.
 
   uv run scripts/pcb.py env [--project DIR] [--image REF] [--json]
+  uv run scripts/pcb.py init --project DIR --supplier-profile FILE [--image REF] [--dry-run]
   uv run scripts/pcb.py check [--project DIR] [--for erc|drc|sim|ready]
   uv run scripts/pcb.py erc [--project DIR]
   uv run scripts/pcb.py drc [--project DIR] [--refill-zones]
@@ -392,6 +393,21 @@ INVENTORY_PROBE = (
 )
 
 
+def measure_python_version(image: str | None) -> str | None:
+    """Measure the Python version of /usr/bin/python3 in the runtime."""
+    with tempfile.TemporaryDirectory(prefix="pcb-pyv-") as tmp:
+        try:
+            proc = subprocess.run(container_argv(image, Path(tmp), ["/usr/bin/python3", "-c",
+                                  "import platform; print(platform.python_version())"]),
+                                  capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    if proc.returncode != 0:
+        return None
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    return lines[-1] if lines else None
+
+
 def measure_inventory(image: str | None) -> dict | None:
     """Measure the executables, Python imports, Python distributions and absent items of the runtime."""
     with tempfile.TemporaryDirectory(prefix="pcb-inv-") as tmp:
@@ -587,7 +603,9 @@ def cmd_env(args) -> int:
         if not lock_path.is_file():
             report["status"] = "records_missing"
             report["missing"] = str(lock_path)
-            say("cli.input_missing", f"{lock_path}: The file toolchain.lock.json is not present.")
+            say("cli.input_missing",
+                f"{lock_path}: The file toolchain.lock.json is not present. "
+                f"Run `pcb.py init --project {args.project} --supplier-profile FILE`.")
             return emit(report, args.json, INVOCATION)
         lock = load_record(project, "toolchain.lock.json")
         route = select_runtime(lock, args.runtime)
@@ -633,6 +651,401 @@ def tool_versions_of(image_ref: str | None, op: str | None = None) -> dict:
     """The measured versions of the tools of one operation, for the binding (publication, Pi section 13)."""
     names = OP_TOOLS[op] if op else tuple(VERSION_COMMANDS)
     return {k: v["version"] for k, v in measure_tools(image_ref, tools=names).items()}
+
+
+INIT_FILES = (
+    "board.yaml",
+    "variants.yaml",
+    "toolchain.lock.json",
+    "manufacturing/supplier.yaml",
+    "manufacturing/export.yaml",
+    "manufacturing/waivers.yaml",
+    "mechanical/board-interface.json",
+)
+
+
+def inspect_board_sexp(board_text: str) -> dict:
+    """Read thickness, copper layers, footprint references and Edge.Cuts extents from a saved board."""
+    tree = sexp.parse(board_text)
+    thickness = 1.6
+    copper_layers: list[str] = []
+    references: dict[str, str] = {}
+    xs: list[float] = []
+    ys: list[float] = []
+
+    def child_named(node, tag):
+        return next((c for c in node[1:] if isinstance(c, list) and c and c[0] == tag), None)
+
+    def has_layer(node, name: str) -> bool:
+        for c in node[1:]:
+            if isinstance(c, list) and len(c) >= 2 and c[0] == "layer" and c[1] == name:
+                return True
+        return False
+
+    def add_point(item) -> None:
+        if isinstance(item, list) and len(item) >= 3:
+            try:
+                xs.append(float(item[1]))
+                ys.append(float(item[2]))
+            except (TypeError, ValueError):
+                pass
+
+    def add_arc_extents(p1: tuple[float, float], p2: tuple[float, float], p3: tuple[float, float]) -> None:
+        """Include the exact cardinal extrema of a three-point circular arc."""
+        x1, y1 = p1
+        x2, y2 = p2
+        x3, y3 = p3
+        xs.extend([x1, x2, x3])
+        ys.extend([y1, y2, y3])
+        d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+        if abs(d) < 1e-12:
+            return
+        ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / d
+        uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / d
+        r = math.hypot(x1 - ux, y1 - uy)
+        tau = 2.0 * math.pi
+        a1 = math.atan2(y1 - uy, x1 - ux) % tau
+        a2 = math.atan2(y2 - uy, x2 - ux) % tau
+        a3 = math.atan2(y3 - uy, x3 - ux) % tau
+        ccw_end = (a3 - a1) % tau
+        ccw_mid = (a2 - a1) % tau
+        ccw = ccw_mid <= ccw_end
+        for angle, ex, ey in ((0.0, ux + r, uy), (math.pi / 2.0, ux, uy + r),
+                              (math.pi, ux - r, uy), (3.0 * math.pi / 2.0, ux, uy - r)):
+            da = (angle - a1) % tau
+            on_arc = (da <= ccw_end) if ccw else (da >= ccw_end)
+            if on_arc:
+                xs.append(ex)
+                ys.append(ey)
+
+    for node in tree[1:]:
+        if not isinstance(node, list) or not node:
+            continue
+        tag = node[0]
+        if tag == "general":
+            thick = child_named(node, "thickness")
+            if thick is not None and len(thick) >= 2:
+                try:
+                    val = float(thick[1])
+                    if val > 0:
+                        thickness = val
+                except (TypeError, ValueError):
+                    pass
+        elif tag == "layers":
+            for layer in node[1:]:
+                if isinstance(layer, list) and len(layer) >= 2 and isinstance(layer[1], str) and str(layer[1]).endswith(".Cu"):
+                    copper_layers.append(str(layer[1]))
+        elif tag == "footprint":
+            ref = prop(node, "Reference")
+            if isinstance(ref, str) and str(ref).strip():
+                ref_str = str(ref)
+                attr = child_named(node, "attr")
+                attr_tokens = {str(t) for t in attr[1:]} if attr is not None else set()
+                if "dnp" in attr_tokens:
+                    state = "dnp"
+                elif "exclude_from_bom" in attr_tokens or ref_str.startswith(("MH", "FID")):
+                    state = "exclude_from_assembly"
+                else:
+                    state = "populate"
+                references[ref_str] = state
+        elif tag in ("gr_rect", "gr_line", "gr_arc", "gr_poly", "gr_circle") and has_layer(node, "Edge.Cuts"):
+            if tag == "gr_circle":
+                c_node, e_node = child_named(node, "center"), child_named(node, "end")
+                if c_node and e_node and len(c_node) >= 3 and len(e_node) >= 3:
+                    cx, cy = float(c_node[1]), float(c_node[2])
+                    ex, ey = float(e_node[1]), float(e_node[2])
+                    r = math.hypot(ex - cx, ey - cy)
+                    xs.extend([cx - r, cx + r])
+                    ys.extend([cy - r, cy + r])
+            elif tag == "gr_arc":
+                s_node, m_node, e_node = child_named(node, "start"), child_named(node, "mid"), child_named(node, "end")
+                if s_node and m_node and e_node and len(s_node) >= 3 and len(m_node) >= 3 and len(e_node) >= 3:
+                    add_arc_extents((float(s_node[1]), float(s_node[2])),
+                                    (float(m_node[1]), float(m_node[2])),
+                                    (float(e_node[1]), float(e_node[2])))
+                else:
+                    for pt_tag in ("start", "mid", "end"):
+                        pt = child_named(node, pt_tag)
+                        if pt is not None:
+                            add_point(pt)
+            else:
+                for pt_tag in ("start", "end", "mid"):
+                    pt = child_named(node, pt_tag)
+                    if pt is not None:
+                        add_point(pt)
+                pts = child_named(node, "pts")
+                if pts is not None:
+                    for xy in pts[1:]:
+                        if isinstance(xy, list) and xy and xy[0] == "xy":
+                            add_point(xy)
+
+    if len(copper_layers) < 2:
+        copper_layers = ["F.Cu", "B.Cu"]
+    if xs and ys and max(xs) > min(xs) and max(ys) > min(ys):
+        width_mm = round(max(xs) - min(xs), 4)
+        height_mm = round(max(ys) - min(ys), 4)
+        outline_measured = True
+    else:
+        width_mm = 10.0
+        height_mm = 10.0
+        outline_measured = False
+    return {
+        "thickness_mm": thickness,
+        "copper_layers": copper_layers,
+        "references": dict(sorted(references.items())),
+        "width_mm": width_mm,
+        "height_mm": height_mm,
+        "outline_measured": outline_measured,
+    }
+
+
+def build_export_layers(copper_layers: list[str]) -> list[dict]:
+    """Build the neutral export layer list for the copper stackup of the board."""
+    layers = [{"role": "copper_top", "kicad_layer": copper_layers[0],
+               "suffix": "-" + copper_layers[0].replace(".", "_") + ".gbr"}]
+    for inner in copper_layers[1:-1]:
+        layers.append({"role": "copper_inner", "kicad_layer": inner,
+                       "suffix": "-" + inner.replace(".", "_") + ".gbr"})
+    layers.append({"role": "copper_bottom", "kicad_layer": copper_layers[-1],
+                   "suffix": "-" + copper_layers[-1].replace(".", "_") + ".gbr"})
+    layers.extend([
+        {"role": "mask_top", "kicad_layer": "F.Mask", "suffix": "-F_Mask.gbr"},
+        {"role": "mask_bottom", "kicad_layer": "B.Mask", "suffix": "-B_Mask.gbr"},
+        {"role": "silk_top", "kicad_layer": "F.Silkscreen", "suffix": "-F_Silkscreen.gbr"},
+        {"role": "silk_bottom", "kicad_layer": "B.Silkscreen", "suffix": "-B_Silkscreen.gbr"},
+        {"role": "paste_top", "kicad_layer": "F.Paste", "suffix": "-F_Paste.gbr"},
+        {"role": "paste_bottom", "kicad_layer": "B.Paste", "suffix": "-B_Paste.gbr"},
+        {"role": "outline", "kicad_layer": "Edge.Cuts", "suffix": "-Edge_Cuts.gbr"},
+    ])
+    return layers
+
+
+def cmd_init(args) -> int:
+    project = project_arg(args.project)
+    kicad_dir = PIO.confine(project, "kicad")
+    if not kicad_dir.is_dir():
+        raise Refusal("init.kicad_missing",
+                      f"The directory {kicad_dir} does not exist. Necessary files are {PROJECT_FILE}, {ROOT_SCH} and {BOARD}.",
+                      INVOCATION)
+    pro_files = [p for p in sorted(kicad_dir.glob("*.kicad_pro")) if p.is_file()]
+    if len(pro_files) != 1:
+        raise Refusal("init.kicad_missing",
+                      f"kicad/ must contain one .kicad_pro file ({PROJECT_FILE}); found {len(pro_files)}.",
+                      INVOCATION)
+    if pro_files[0].name != "board.kicad_pro" or not PIO.confine(project, PROJECT_FILE).is_file():
+        raise Refusal("init.kicad_names",
+                      f"Found kicad/{pro_files[0].name}. Necessary names are {PROJECT_FILE}, {ROOT_SCH} and {BOARD}. "
+                      "Rename the KiCad files first.", INVOCATION)
+    for rel in (ROOT_SCH, BOARD):
+        if not PIO.confine(project, rel).is_file():
+            raise Refusal("init.kicad_missing",
+                          f"The file {rel} is not present. Necessary names are {PROJECT_FILE}, {ROOT_SCH} and {BOARD}.",
+                          INVOCATION)
+    existing = [rel for rel in INIT_FILES if os.path.lexists(PIO.confine(project, rel))]
+    if existing:
+        raise Refusal("init.records_exist",
+                      f"Project records already exist: {', '.join(existing)}. init never overwrites a record.",
+                      INVOCATION)
+    profile_path = Path(args.supplier_profile)
+    if not profile_path.is_file():
+        raise Refusal("cli.input_missing", f"{profile_path}: The supplier profile file is not present.", INVOCATION)
+    p_code, p_report = VAL.build_report([str(profile_path)], SCHEMAS, None, None)
+    if p_code != 0:
+        for f in p_report["findings"]:
+            say(f["code"], f"{f['file']}{f['location']}: {f['message']}")
+        return p_code
+    profile = VAL.load_record(profile_path)
+    if profile.get("schema_id") != "cad-skills/supplier-profile":
+        raise Refusal("init.profile_invalid", f"{profile_path} is not a supplier-profile record.", INVOCATION)
+    if args.dry_run:
+        for rel in INIT_FILES:
+            print(rel)
+        return OK
+    image = args.image or DEFAULT_IMAGE
+    img_id = image_id(image)
+    if img_id is None:
+        raise Refusal("runtime.image_missing", f"The image {image} is not present. Build it (references/runtime.md).",
+                      INVOCATION)
+    measured = measure_tools(image, tools=("kicad-cli", "ngspice"))
+    kicad_ver = measured["kicad-cli"]["version"]
+    if not kicad_ver:
+        raise Refusal("runtime.tool_missing", f"Cannot measure kicad-cli in {image}.", TOOL)
+    ngspice_raw = measured["ngspice"]["version"]
+    ngspice_ver = ngspice_raw.split("-")[-1] if ngspice_raw else None
+    py_ver = measure_python_version(image)
+    if not py_ver:
+        raise Refusal("runtime.tool_missing", f"Cannot measure Python in {image}.", TOOL)
+    board_bytes = PIO.confine(project, BOARD, must_exist=True).read_bytes()
+    board_sha = sha(board_bytes)
+    try:
+        info = inspect_board_sexp(board_bytes.decode("utf-8"))
+    except Exception as err:
+        raise Refusal("init.board_unreadable", f"Cannot parse {BOARD}: {err}", VIOLATION)
+    profile_bytes = profile_path.read_bytes()
+    board_name = re.sub(r"[\x00-\x1f\x7f]+", "", project.name).strip() or "board"
+    board_record = {
+        "schema_id": "cad-skills/board",
+        "schema_version": "1.0",
+        "name": board_name,
+        "circuit_source": "kicad_native",
+        "assembly": "bare_board",
+        "supplier": {
+            "id": profile["id"],
+            "service": profile["service"],
+            "profile_sha256": profile["content_sha256"],
+        },
+        "quantity": 5,
+        "variant": "base",
+        "electrical_limits": {},
+        "mechanical": {
+            "width_mm": info["width_mm"],
+            "height_mm": info["height_mm"],
+            "thickness_mm": info["thickness_mm"],
+        },
+        "coordinate_system": {
+            "units": "mm",
+            "origin": {"x_mm": 0, "y_mm": 0},
+            "x_axis": "right",
+            "y_axis": "up",
+        },
+        "release_revision": "A",
+        "restrictions": [],
+    }
+    variants_record = {
+        "schema_id": "cad-skills/variants",
+        "schema_version": "1.0",
+        "variants": [{"id": "base", "references": info["references"]}],
+    }
+    tools_lock: dict = {
+        "kicad": {
+            "used": True,
+            "version": kicad_ver,
+            "source_url": "https://www.kicad.org/",
+            "license": "GPL-3.0-or-later",
+        },
+        "ngspice": {
+            "used": True,
+            "version": ngspice_ver,
+            "source_url": "https://ngspice.sourceforge.io/",
+            "license": "BSD-3-Clause",
+        } if ngspice_ver else {"used": False},
+        "kibot": {"used": False},
+        "kiauto": {"used": False},
+        "skidl": {"used": False},
+        "freerouting": {"used": False},
+    }
+    toolchain_lock = {
+        "schema_id": "cad-skills/toolchain-lock",
+        "schema_version": "1.0",
+        "python": py_ver,
+        "execution": "container",
+        "container": {
+            "image": image,
+            "digest": "sha256:" + img_id.split(":")[-1],
+        },
+        "tools": tools_lock,
+        "libraries": [],
+        "models": [],
+    }
+    export_record = {
+        "schema_id": "cad-skills/export-settings",
+        "schema_version": "1.0",
+        "format": "rs274x",
+        "units": "mm",
+        "x2": False,
+        "gerber": {"decimal_places": 6},
+        "layers": build_export_layers(info["copper_layers"]),
+        "drill": {
+            "format": "excellon",
+            "zero_suppression": "leading",
+            "decimal_places": 3,
+            "plated_suffix": "-PTH.drl",
+            "nonplated_suffix": "-NPTH.drl",
+            "separate_files": True,
+        },
+        "origin": "absolute",
+    }
+    waivers_record = {
+        "schema_id": "cad-skills/waivers",
+        "schema_version": "1.0",
+        "waivers": [],
+    }
+    w, h = info["width_mm"], info["height_mm"]
+    interface_record = {
+        "schema_id": "cad-skills/board-interface",
+        "schema_version": "1.0",
+        "board_revision": "A",
+        "board_sha256": board_sha,
+        "units": "mm",
+        "origin_mm": {"x": 0, "y": 0},
+        "thickness_mm": info["thickness_mm"],
+        "geometry_tolerance_mm": 0.01,
+        "outline": [{"x": 0, "y": 0}, {"x": w, "y": 0}, {"x": w, "y": h}, {"x": 0, "y": h}],
+        "cutouts": [],
+        "holes": [],
+        "connector_frames": [],
+        "height_limits": {"top_mm": 10, "bottom_mm": 2},
+        "enclosure_clearance_mm": 0.5,
+        "dimension_owners": {
+            "outline": "mechanical",
+            "holes": "mechanical",
+            "connector_frames": "mechanical",
+            "thickness": "mechanical",
+            "height_limits": "mechanical",
+        },
+    }
+    payloads = {
+        "board.yaml": yaml.safe_dump(board_record, sort_keys=False).encode("utf-8"),
+        "variants.yaml": yaml.safe_dump(variants_record, sort_keys=False).encode("utf-8"),
+        "toolchain.lock.json": (json.dumps(toolchain_lock, indent=2) + "\n").encode("utf-8"),
+        "manufacturing/supplier.yaml": profile_bytes,
+        "manufacturing/export.yaml": yaml.safe_dump(export_record, sort_keys=False).encode("utf-8"),
+        "manufacturing/waivers.yaml": yaml.safe_dump(waivers_record, sort_keys=False).encode("utf-8"),
+        "mechanical/board-interface.json": (json.dumps(interface_record, indent=2) + "\n").encode("utf-8"),
+    }
+    with PIO.project_lock(project, "init"):
+        existing_now = [rel for rel in INIT_FILES if os.path.lexists(PIO.confine(project, rel))]
+        if existing_now:
+            raise Refusal("init.records_exist",
+                          f"Project records already exist: {', '.join(existing_now)}. init never overwrites a record.",
+                          INVOCATION)
+        new_dirs = [d for d in ("manufacturing", "mechanical") if not (project / d).exists()]
+        written: list[Path] = []
+        try:
+            for rel, data in payloads.items():
+                target = PIO.confine(project, rel)
+                written.append(target)
+                write_bytes(project, rel, data)
+            v_code, v_report = VAL.build_report([], SCHEMAS, project, None)
+            if v_code != 0:
+                for path in written:
+                    if os.path.lexists(path):
+                        path.unlink()
+                for d in new_dirs:
+                    folder = project / d
+                    if folder.is_dir() and not any(folder.iterdir()):
+                        folder.rmdir()
+                for f in v_report["findings"]:
+                    say(f["code"], f"{f['file']}{f['location']}: {f['message']}")
+                return v_code
+        except Exception:
+            for path in written:
+                if os.path.lexists(path):
+                    path.unlink()
+            for d in new_dirs:
+                folder = project / d
+                if folder.is_dir() and not any(folder.iterdir()):
+                    folder.rmdir()
+            raise
+    print("init: wrote " + ", ".join(INIT_FILES))
+    print("Complete these items before readiness:")
+    print("  - board.yaml: confirm name, quantity, electrical_limits, restrictions and mechanical dimensions.")
+    if not info["outline_measured"]:
+        print("  - Edge.Cuts has no closed outline: update board.yaml dimensions and mechanical/board-interface.json.")
+    print("  - variants.yaml: confirm the population state of each reference.")
+    print("  - mechanical/board-interface.json: confirm outline, holes and height limits, then run interface --record-review.")
+    print("  - components/*.yaml: add part records with pin maps, datasheets and lifecycle status.")
+    return OK
 
 
 def cmd_erc(args) -> int:
@@ -909,10 +1322,17 @@ def cmd_check(args) -> int:
         for code_, file, message in problems:
             say(code_, f"{file}: {message}")
         return code if code >= 2 else INVOCATION
+    warnings = []
     for comp in sorted(glob.glob(str(project / "components" / "*.yaml"))):
         c_code, c_report = VAL.build_report([comp], SCHEMAS, None, None)
         for f in c_report["findings"]:
             problems.append((f["code"], f["file"], f["message"]))
+        if c_code == OK:
+            part = VAL.load_record(Path(comp))
+            lifecycle = part.get("lifecycle")
+            if lifecycle in ("nrnd", "obsolete"):
+                warnings.append(("part.lifecycle_warning", comp,
+                                 f"warning: The part lifecycle is {lifecycle}."))
     targets = ["erc", "drc", "sim"] if args.for_ == "ready" else [args.for_]
     if args.for_ == "ready":
         ok_iface, reason_iface = interface_ready(project)
@@ -934,6 +1354,8 @@ def cmd_check(args) -> int:
         for residual in sorted(p for p in staging.iterdir() if p.is_dir()):
             problems.append(("staging.residual", residual.relative_to(project).as_posix(),
                              "A disposable staging directory remains from an interrupted run. Remove it."))
+    for code_, file, message in warnings:
+        say(code_, f"{file}: {message}")
     for code_, file, message in problems:
         say(code_, f"{file}: {message}")
     print("check: ready" if not problems else "check: not ready")
@@ -1666,6 +2088,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--runtime", default="auto", choices=["auto", "container", "native"])
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_env)
+    p = sub.add_parser("init", help="make the project records for an existing KiCad board")
+    p.add_argument("--project", default=".", help="the project directory (default: the current directory)")
+    p.add_argument("--supplier-profile", required=True, help="the supplier profile YAML file to validate and copy")
+    p.add_argument("--image", default=None, help="the runtime image (default: localhost/cad-skills-pcb:b6)")
+    p.add_argument("--dry-run", action="store_true", help="print the files to write and write nothing")
+    p.set_defaults(func=cmd_init)
     p = sub.add_parser("check", help="examine the records and the stored results")
     common(p)
     p.add_argument("--for", dest="for_", default="ready", choices=["erc", "drc", "sim", "export", "ready"])

@@ -927,6 +927,180 @@ def test_drc_refill_clears_hole_and_edge_clearance() -> None:
         assert "copper_edge_clearance" not in after_rules, after_rules
 
 
+def test_init_creates_valid_records_and_protects_existing() -> None:
+    """pcb.py init creates validated records for a kicad-only project, never overwrites them, and keeps KiCad bytes."""
+    pcb = load_pcb_module()
+    oshpark = ROOT / "skills/pcb-fab-package/supplier/profiles/oshpark-two-layer.yaml"
+    with tempfile.TemporaryDirectory(prefix="pcb-init-") as tmp:
+        root = Path(tmp)
+        # Wrong KiCad file names are refused without renaming.
+        wrong = root / "wrong"
+        (wrong / "kicad").mkdir(parents=True)
+        (wrong / "kicad/hid.kicad_pro").write_text("{}\n")
+        (wrong / "kicad/hid.kicad_sch").write_text("(kicad_sch)\n")
+        (wrong / "kicad/hid.kicad_pcb").write_text("(kicad_pcb)\n")
+        bad_names = run_pcb(wrong, "init", "--supplier-profile", str(oshpark))
+        assert bad_names.returncode == 2 and "init.kicad_names" in bad_names.stderr, bad_names.stderr
+        assert "kicad/board.kicad_pro" in bad_names.stderr
+        assert (wrong / "kicad/hid.kicad_pro").is_file() and not (wrong / "kicad/board.kicad_pro").exists()
+
+        # A directory named board.kicad_pro is refused even with --dry-run.
+        dir_pro = root / "dir-pro"
+        (dir_pro / "kicad/board.kicad_pro").mkdir(parents=True)
+        (dir_pro / "kicad/board.kicad_sch").write_text("(kicad_sch)\n")
+        (dir_pro / "kicad/board.kicad_pcb").write_text("(kicad_pcb)\n")
+        bad_dir = run_pcb(dir_pro, "init", "--supplier-profile", str(oshpark), "--dry-run")
+        assert bad_dir.returncode == 2 and "init.kicad_missing" in bad_dir.stderr, bad_dir.stderr
+
+        # Copy kicad/ and add a project-local library and rules file (HID-like layout with no simulations/).
+        project = root / "hid-layout"
+        shutil.copytree(TEMPLATE / "kicad", project / "kicad")
+        local_fp = project / "kicad/local.pretty"
+        local_fp.mkdir()
+        (local_fp / "pad.kicad_mod").write_text('(footprint "pad")\n', encoding="utf-8")
+        shutil.copyfile(ROOT / "skills/pcb-fab-package/supplier/rules/oshpark-two-layer.kicad_dru",
+                        project / "kicad/board.kicad_dru")
+        before_kicad = {p.relative_to(project).as_posix(): sha(p) for p in sorted((project / "kicad").rglob("*")) if p.is_file()}
+
+        # env reports the init recovery command with --supplier-profile when records are absent.
+        env_missing = run_pcb(project, "env")
+        assert env_missing.returncode == 2 and "--supplier-profile FILE" in env_missing.stderr, env_missing.stderr
+
+        # --dry-run prints the target files and writes nothing.
+        dry = run_pcb(project, "init", "--supplier-profile", str(oshpark), "--dry-run")
+        assert dry.returncode == 0, dry.stdout + dry.stderr
+        assert "toolchain.lock.json" in dry.stdout and "board.yaml" in dry.stdout
+        assert not (project / "board.yaml").exists() and not (project / "toolchain.lock.json").exists()
+
+        if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+            print("  skip image portion of test_init_creates_valid_records_and_protects_existing (image absent)")
+            return
+
+        # Real init with OSH Park profile.
+        init_proc = run_pcb(project, "init", "--supplier-profile", str(oshpark))
+        assert init_proc.returncode == 0, init_proc.stdout + init_proc.stderr
+        after_kicad = {p.relative_to(project).as_posix(): sha(p) for p in sorted((project / "kicad").rglob("*")) if p.is_file()}
+        assert after_kicad == before_kicad
+
+        # validate.py passes on the generated project.
+        val = subprocess.run(["uv", "run", "--no-project", "--no-config", str(SKILL / "scripts/validate.py"),
+                              "--schemas", str(SKILL / "contracts/schemas"), "--project", str(project)],
+                             capture_output=True, text=True)
+        assert val.returncode == 0, val.stdout + val.stderr
+
+        # env, check, erc and drc run with no cli.input_missing finding; check stays exit 1 before review.
+        for op in ("env", "erc", "drc"):
+            proc = run_pcb(project, op)
+            assert proc.returncode == 0, (op, proc.stdout + proc.stderr)
+            assert "cli.input_missing" not in proc.stderr, (op, proc.stderr)
+        chk = run_pcb(project, "check", "--for", "ready")
+        assert chk.returncode == 1 and "cli.input_missing" not in chk.stderr, chk.stderr
+
+        # A second init exits 2 and changes no file.
+        snapshot_before = {p.relative_to(project).as_posix(): sha(p) for p in sorted(project.rglob("*")) if p.is_file()}
+        second = run_pcb(project, "init", "--supplier-profile", str(oshpark))
+        assert second.returncode == 2 and "init.records_exist" in second.stderr, second.stderr
+        snapshot_after = {p.relative_to(project).as_posix(): sha(p) for p in sorted(project.rglob("*")) if p.is_file()}
+        assert snapshot_after == snapshot_before
+
+
+def test_init_refuses_tampered_supplier_profile() -> None:
+    """init --supplier-profile refuses a profile with one changed limit with profile.hash_mismatch."""
+    oshpark = ROOT / "skills/pcb-fab-package/supplier/profiles/oshpark-two-layer.yaml"
+    with tempfile.TemporaryDirectory(prefix="pcb-init-bad-") as tmp:
+        root = Path(tmp)
+        project = root / "p"
+        shutil.copytree(TEMPLATE / "kicad", project / "kicad")
+        profile = yaml.safe_load(oshpark.read_text(encoding="utf-8"))
+        profile["limits"]["min_trace"]["value"] = 99
+        tampered = root / "tampered.yaml"
+        tampered.write_text(yaml.safe_dump(profile, sort_keys=False), encoding="utf-8")
+        proc = run_pcb(project, "init", "--supplier-profile", str(tampered))
+        assert proc.returncode == 1 and "profile.hash_mismatch" in proc.stderr, proc.stdout + proc.stderr
+        assert not (project / "board.yaml").exists() and not (project / "manufacturing").exists()
+
+
+def test_part_lifecycle_warning_does_not_block_readiness() -> None:
+    """A part record with lifecycle nrnd or obsolete gives a warning finding and does not block readiness."""
+    pcb = load_pcb_module()
+    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+        print("  skip test_part_lifecycle_warning_does_not_block_readiness (image absent)")
+        return
+    with tempfile.TemporaryDirectory(prefix="pcb-lifecycle-") as tmp:
+        project = fresh_project(Path(tmp))
+        for op in ("erc", "drc", "sim"):
+            assert run_pcb(project, op).returncode == 0, op
+        part_path = project / "components/part.yaml"
+        part = yaml.safe_load(part_path.read_text(encoding="utf-8"))
+        for state in ("nrnd", "obsolete"):
+            part["lifecycle"] = state
+            part["lifecycle_checked"] = "2026-12-02"
+            part_path.write_text(yaml.safe_dump(part, sort_keys=False), encoding="utf-8")
+            proc = run_pcb(project, "check", "--for", "ready")
+            assert proc.returncode == 0, (state, proc.stdout + proc.stderr)
+            assert "part.lifecycle_warning" in proc.stderr and state in proc.stderr, (state, proc.stderr)
+
+
+def test_init_arc_extents_and_post_replace_rollback() -> None:
+    """inspect_board_sexp measures true arc extrema and cmd_init rolls back files on PostReplaceError."""
+    pcb = load_pcb_module()
+    # Semicircle arc centered at (10, 10) with radius 10 from (0, 10) through (10, 20) to (20, 10),
+    # plus a rotated arc whose mid point is not at the x-maximum: center (0,0), r=10, start (0,-10), mid (7.071068,7.071068), end (0,10).
+    arc_board = """(kicad_pcb
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_line (start 0 -10) (end 0 10) (layer "Edge.Cuts"))
+      (gr_arc (start 0 -10) (mid 7.071068 7.071068) (end 0 10) (layer "Edge.Cuts"))
+    )"""
+    info = pcb.inspect_board_sexp(arc_board)
+    assert abs(info["width_mm"] - 10.0) < 0.01, info
+    assert abs(info["height_mm"] - 20.0) < 0.01, info
+
+    # Simulate PostReplaceError on a later write with stubbed runtime probes: rollback removes all files and new dirs.
+    oshpark = ROOT / "skills/pcb-fab-package/supplier/profiles/oshpark-two-layer.yaml"
+    with tempfile.TemporaryDirectory(prefix="pcb-init-rollback-") as tmp:
+        project = Path(tmp) / "p"
+        shutil.copytree(TEMPLATE / "kicad", project / "kicad")
+        real_write = pcb.write_bytes
+        real_img_id = pcb.image_id
+        real_tools = pcb.measure_tools
+        real_pyv = pcb.measure_python_version
+        calls = 0
+
+        def fail_on_last_write(proj, rel, data):
+            nonlocal calls
+            calls += 1
+            real_write(proj, rel, data)
+            if calls == len(pcb.INIT_FILES):
+                assert (proj / "manufacturing").is_dir() and (proj / "mechanical").is_dir()
+                raise pcb.PIO.PostReplaceError("simulated sync failure")
+
+        pcb.write_bytes = fail_on_last_write
+        pcb.image_id = lambda ref: "a" * 64
+        pcb.measure_tools = lambda img, tools=None: {
+            "kicad-cli": {"exit": 0, "version": "10.0.5"},
+            "ngspice": {"exit": 0, "version": "ngspice-44.2"},
+        }
+        pcb.measure_python_version = lambda img: "3.13.5"
+        try:
+            import argparse
+            ns = argparse.Namespace(project=str(project), supplier_profile=str(oshpark), image=None, dry_run=False)
+            try:
+                pcb.cmd_init(ns)
+                raise AssertionError("cmd_init must propagate PostReplaceError")
+            except pcb.PIO.PostReplaceError:
+                pass
+            for rel in pcb.INIT_FILES:
+                assert not (project / rel).exists(), f"rolled-back file remains: {rel}"
+            assert not (project / "manufacturing").exists(), "new manufacturing/ directory remains"
+            assert not (project / "mechanical").exists(), "new mechanical/ directory remains"
+        finally:
+            pcb.write_bytes = real_write
+            pcb.image_id = real_img_id
+            pcb.measure_tools = real_tools
+            pcb.measure_python_version = real_pyv
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 

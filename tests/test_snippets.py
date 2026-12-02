@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -175,6 +176,50 @@ def run_suite(skills_root: Path, table: dict, key: str = "", verbose: bool = Fal
     return {"failures": failures, "counts": counts, "skipped": skipped}
 
 
+def check_drawing_commands(out=print) -> list[dict]:
+    """Run the documented pdftotext and pdftoppm drawing commands on the project-authored PDF fixture."""
+    doc = ROOT / "skills/pcb-design/references/design-workflow.md"
+    fixture = ROOT / "tests/fixtures/drawing/drawing-fixture.pdf"
+    if not doc.is_file() or not fixture.is_file():
+        return []
+    text = doc.read_text(encoding="utf-8")
+    failures = []
+    for needle in ("pdftotext -bbox-layout", "pdftoppm -r 600 -png"):
+        if needle not in text:
+            failures.append({"code": "snippet.drawing_doc_missing", "label": str(doc.relative_to(ROOT)),
+                             "message": f"Missing documented command: {needle}"})
+    if failures:
+        return failures
+    if shutil.which("pdftotext") is None or shutil.which("pdftoppm") is None:
+        out("  skip drawing fixture commands (pdftotext or pdftoppm absent)")
+        return []
+    with tempfile.TemporaryDirectory(prefix="drawing-snippet-") as tmp:
+        r_txt = subprocess.run(["pdftotext", "-bbox-layout", "-f", "1", "-l", "1", str(fixture), "-"],
+                               capture_output=True, text=True, timeout=60)
+        if r_txt.returncode != 0:
+            failures.append({"code": "snippet.drawing_pdftotext", "label": str(fixture.relative_to(ROOT)),
+                             "message": f"pdftotext exited with {r_txt.returncode}: {r_txt.stderr}"})
+        else:
+            for dim in ("12.50", "20.00", "2.54", "1.00"):
+                if f">{dim}</word>" not in r_txt.stdout:
+                    failures.append({"code": "snippet.drawing_dimension_missing", "label": str(fixture.relative_to(ROOT)),
+                                     "message": f"Expected vector dimension {dim} in pdftotext output."})
+        stem = Path(tmp) / "crop"
+        r_ppm = subprocess.run(["pdftoppm", "-r", "600", "-png", "-f", "1", "-l", "1",
+                                "-x", "500", "-y", "400", "-W", "800", "-H", "600", str(fixture), str(stem)],
+                               capture_output=True, text=True, timeout=60)
+        pngs = sorted(Path(tmp).glob("crop-*.png"))
+        if r_ppm.returncode != 0 or not pngs:
+            failures.append({"code": "snippet.drawing_pdftoppm", "label": str(fixture.relative_to(ROOT)),
+                             "message": f"pdftoppm failed (exit {r_ppm.returncode}): {r_ppm.stderr}"})
+        elif not pngs[0].read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+            failures.append({"code": "snippet.drawing_png_invalid", "label": str(fixture.relative_to(ROOT)),
+                             "message": "The cropped output does not start with a PNG header."})
+    for f in failures:
+        out(f"FAIL {f['label']} [{f['code']}]\n{f['message']}")
+    return failures
+
+
 def main(argv):
     verbose = "-v" in argv
     key = argv[argv.index("-k") + 1] if "-k" in argv else ""
@@ -189,6 +234,8 @@ def main(argv):
     dry = "--dry-run" in argv
     result = run_suite(ROOT / "skills", table, key, verbose, dry)
     failures, counts, skipped = result["failures"], result["counts"], result["skipped"]
+    if not dry and (not key or "design-workflow" in key or "drawing" in key):
+        failures.extend(check_drawing_commands())
     total = sum(counts.values())
     label = "blocks listed" if dry else "blocks passed"
     ok = total - sum(1 for f in failures if f["code"] != "snippet.unrouted" and f["code"] != "snippet.env_missing"
