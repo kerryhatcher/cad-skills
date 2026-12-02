@@ -1101,6 +1101,105 @@ def test_init_arc_extents_and_post_replace_rollback() -> None:
             pcb.measure_python_version = real_pyv
 
 
+def test_sym_flatten_reference_and_edge_cases() -> None:
+    """sym_flatten.py flattens derived symbols, matches KiCad 10.0.5 74HC165, and refuses cycles or missing parents."""
+    sys.path.insert(0, str(SKILL / "scripts"))
+    import sexp
+    import sym_flatten
+
+    ref_sch = ROOT / "tests/fixtures/sym-flatten/74hc165-reference.kicad_sch"
+    ref_tree = sexp.parse(ref_sch.read_text(encoding="utf-8"))
+    ref_sym = sexp.child(sexp.child(ref_tree, "lib_symbols"), "symbol")
+    assert ref_sym is not None and str(ref_sym[1]) == "74xx:74HC165"
+
+    # Synthetic multi-unit 3-level inheritance chain with property override, parent-only property and child-only property.
+    synthetic_lib = """(kicad_symbol_lib
+	(version 20241209)
+	(generator "test")
+	(symbol "DualBase"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(property "Reference" "U" (at 0 0 0) (effects (font (size 1.27 1.27))))
+		(property "Value" "DualBase" (at 0 -2 0) (effects (font (size 1.27 1.27))))
+		(property "ParentOnly" "keep-me" (at 0 0 0) (effects (font (size 1.27 1.27))))
+		(symbol "DualBase_0_1"
+			(rectangle (start -5 5) (end 5 -5))
+		)
+		(symbol "DualBase_1_1"
+			(pin input line (at -7.62 0 0) (length 2.54) (name "A1") (number "1"))
+		)
+		(symbol "DualBase_2_1"
+			(pin input line (at -7.62 0 0) (length 2.54) (name "A2") (number "2"))
+		)
+		(embedded_fonts no)
+	)
+	(symbol "DualMid"
+		(extends "DualBase")
+		(property "Value" "DualMid" (at 0 -2 0) (effects (font (size 1.27 1.27))))
+		(property "MidOnly" "from-mid" (at 0 0 0) (effects (font (size 1.27 1.27))))
+	)
+	(symbol "DualChild"
+		(extends "DualMid")
+		(property "Value" "DualChild" (at 0 -2 0) (effects (font (size 1.27 1.27))))
+		(property "ChildOnly" "from-child" (at 0 0 0) (effects (font (size 1.27 1.27))))
+	)
+	(symbol "Orphan"
+		(extends "MissingParent")
+		(property "Value" "Orphan" (at 0 0 0))
+	)
+	(symbol "LoopA"
+		(extends "LoopB")
+		(property "Value" "LoopA" (at 0 0 0))
+	)
+	(symbol "LoopB"
+		(extends "LoopA")
+		(property "Value" "LoopB" (at 0 0 0))
+	)
+)
+"""
+    flat_child = sexp.parse(sym_flatten.flatten_symbol(synthetic_lib, "DualChild", nickname="MyLib"))
+    assert str(flat_child[1]) == "MyLib:DualChild"
+    assert sexp.child(flat_child, "extends") is None
+    props = {str(p[1]): str(p[2]) for p in sexp.children(flat_child, "property")}
+    assert props == {
+        "Reference": "U",
+        "Value": "DualChild",
+        "ParentOnly": "keep-me",
+        "MidOnly": "from-mid",
+        "ChildOnly": "from-child",
+    }, props
+    unit_names = [str(u[1]) for u in sexp.children(flat_child, "symbol")]
+    assert unit_names == ["DualChild_0_1", "DualChild_1_1", "DualChild_2_1"], unit_names
+
+    # CLI checks for missing parent, cycle, missing symbol and missing file.
+    with tempfile.TemporaryDirectory(prefix="sym-flat-") as tmp:
+        lib_file = Path(tmp) / "test.kicad_sym"
+        lib_file.write_text(synthetic_lib, encoding="utf-8")
+        cli = ["uv", "run", str(SKILL / "scripts/sym_flatten.py")]
+        for sym_name, want_code in (("Orphan", "sym.parent_missing"), ("LoopA", "sym.extends_cycle"),
+                                    ("NoSuch", "sym.not_found")):
+            proc = subprocess.run(cli + ["--lib", str(lib_file), "--symbol", sym_name],
+                                  capture_output=True, text=True)
+            assert proc.returncode == 1 and want_code in proc.stderr, (sym_name, proc.returncode, proc.stderr)
+        miss_file = subprocess.run(cli + ["--lib", str(Path(tmp) / "absent.kicad_sym"), "--symbol", "DualChild"],
+                                   capture_output=True, text=True)
+        assert miss_file.returncode == 2 and "cli.input_missing" in miss_file.stderr, miss_file.stderr
+
+        # Compare against real KiCad 10.0.5 74xx.kicad_sym when the b6 image is present.
+        pcb = load_pcb_module()
+        if pcb.image_id(pcb.DEFAULT_IMAGE) is not None:
+            cat = subprocess.run(["podman", "run", "--rm", "--pull=never", "--network", "none",
+                                  pcb.DEFAULT_IMAGE, "cat", "/usr/share/kicad/symbols/74xx.kicad_sym"],
+                                 capture_output=True, text=True, check=True)
+            stock_lib = Path(tmp) / "74xx.kicad_sym"
+            stock_lib.write_text(cat.stdout, encoding="utf-8")
+            proc = subprocess.run(cli + ["--lib", str(stock_lib), "--symbol", "74HC165", "--nickname", "74xx"],
+                                  capture_output=True, text=True)
+            assert proc.returncode == 0, proc.stderr
+            assert sexp.parse(proc.stdout) == ref_sym, "flattened 74HC165 differs from KiCad 10.0.5 reference"
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 
