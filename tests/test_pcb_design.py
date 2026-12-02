@@ -1589,17 +1589,37 @@ def test_place_verify_board_refuses_mutations():
         except pcb.Refusal as err:
             assert err.code == "place.unexpected_change", (label, err.code)
 
-    # 10. Permitted fp_arc midpoint normalization on the same circle, plus reordered property and graphic UUIDs.
-    asym_before = build_arc_board(False, (-1.0, 0.5), (0.0, 1.0), (1.0, 0.25))
+    # 10. Shallow arc whose flipped midpoint stays on the unreflected side of the chord is refused.
+    flat_before = build_arc_board(False, (-1.0, 0.0), (0.0, 0.0004), (1.0, 0.0))
+    flat_bad = build_arc_board(True, (1.0, 0.0), (0.0, 0.0004), (-1.0, 0.0))
+    try:
+        pcb.verify_place_board(flat_before, flat_bad, flip_row)
+        raise AssertionError("verify_place_board accepted unreflected shallow fp_arc midpoint")
+    except pcb.Refusal as err:
+        assert err.code == "place.unexpected_change", err.code
+
+    # 11. Permitted fp_arc midpoint normalization, reordered UUIDs, and reordered property without uuid.
+    asym_before_tree = pcb.sexp.parse(build_arc_board(False, (-1.0, 0.5), (0.0, 1.0), (1.0, 0.25)))
     asym_after_tree = pcb.sexp.parse(build_arc_board(True, (-1.0, -0.5), (0.077254, -0.993034), (1.0, -0.25)))
+    for tree_obj in (asym_before_tree, asym_after_tree):
+        fp_obj = next(n for n in tree_obj[1:] if isinstance(n, list) and n and str(n[0]) == "footprint"
+                      and str(pcb.prop(n, "Reference")) == "R1")
+        for c in fp_obj[2:]:
+            if isinstance(c, list) and c and str(c[0]) == "property" and str(c[1]) == "Datasheet":
+                c[:] = [sub for sub in c if not (isinstance(sub, list) and sub and str(sub[0]) == "uuid")]
     asym_fp = next(n for n in asym_after_tree[1:] if isinstance(n, list) and n and str(n[0]) == "footprint"
                    and str(pcb.prop(n, "Reference")) == "R1")
     prop_idxs = [i for i, c in enumerate(asym_fp) if isinstance(c, list) and c and str(c[0]) == "property"]
+    ds_idx = next(i for i in prop_idxs if str(asym_fp[i][1]) == "Datasheet")
+    asym_fp[prop_idxs[0]], asym_fp[ds_idx] = asym_fp[ds_idx], asym_fp[prop_idxs[0]]
     gfx_idxs = [i for i, c in enumerate(asym_fp) if isinstance(c, list) and c and str(c[0]).startswith("fp_")]
     assert len(prop_idxs) >= 2 and len(gfx_idxs) >= 2
-    asym_fp[prop_idxs[0]], asym_fp[prop_idxs[-1]] = asym_fp[prop_idxs[-1]], asym_fp[prop_idxs[0]]
     asym_fp[gfx_idxs[0]], asym_fp[gfx_idxs[-1]] = asym_fp[gfx_idxs[-1]], asym_fp[gfx_idxs[0]]
-    pcb.verify_place_board(asym_before, sym_flatten.format_sexp(asym_after_tree) + "\n", flip_row)
+    pcb.verify_place_board(
+        sym_flatten.format_sexp(asym_before_tree) + "\n",
+        sym_flatten.format_sexp(asym_after_tree) + "\n",
+        flip_row,
+    )
 
 
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]

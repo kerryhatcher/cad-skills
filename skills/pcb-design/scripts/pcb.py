@@ -1518,7 +1518,12 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
             raise Refusal("place.unexpected_change",
                           f"Footprint {ref} fp_arc endpoints moved to {[[asx, asy], [aex, aey]]}.", VIOLATION)
 
-        if abs(amx - bmx) <= 1e-3 and abs(amy - bmy) <= 1e-3:
+        cross_b = (bex - bsx) * (bmy - bsy) - (bey - bsy) * (bmx - bsx)
+        cross_a = (bex - bsx) * (amy - bsy) - (bey - bsy) * (amx - bsx)
+        if abs(cross_b) > 1e-12 and (cross_b * cross_a) <= 0.0:
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} fp_arc midpoint crossed the chord ({[amx, amy]}).", VIOLATION)
+        if abs(amx - bmx) <= 1e-6 and abs(amy - bmy) <= 1e-6:
             return
 
         def arc_circle(p1x: float, p1y: float, p2x: float, p2y: float, p3x: float, p3y: float):
@@ -1538,10 +1543,7 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
             raise Refusal("place.unexpected_change", f"Footprint {ref} fp_arc midpoint changed.", VIOLATION)
         bcx, bcy, br = c_before
         acx, acy, ar = c_after
-        cross_b = (bex - bsx) * (bmy - bsy) - (bey - bsy) * (bmx - bsx)
-        cross_a = (bex - bsx) * (amy - bsy) - (bey - bsy) * (amx - bsx)
-        if (abs(acx - bcx) > 1e-3 or abs(acy - bcy) > 1e-3 or abs(ar - br) > 1e-3
-                or (cross_b * cross_a) <= 0.0):
+        if abs(acx - bcx) > 1e-3 or abs(acy - bcy) > 1e-3 or abs(ar - br) > 1e-3:
             raise Refusal("place.unexpected_change",
                           f"Footprint {ref} fp_arc geometry changed (mid {[amx, amy]}).", VIOLATION)
 
