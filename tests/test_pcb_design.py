@@ -810,8 +810,8 @@ def test_session_start_hook_reports_logical_plugin_path() -> None:
     """The SessionStart hook uses CLAUDE_PLUGIN_ROOT when set, or the logical link path."""
     import os
     hook_real = ROOT / "plugins/cad-skills"
-    with tempfile.TemporaryDirectory(prefix="pcb-hook-") as tmp:
-        link_plugin = Path(tmp) / "linked-plugin"
+    with tempfile.TemporaryDirectory(prefix="pcb-hook.") as tmp:
+        link_plugin = Path(tmp) / "linked.plugin"
         link_plugin.symlink_to(hook_real, target_is_directory=True)
         link_hook = link_plugin / "hooks/session-start.sh"
         physical = str(hook_real.resolve())
@@ -827,7 +827,7 @@ def test_session_start_hook_reports_logical_plugin_path() -> None:
             context = payload["hookSpecificOutput"]["additionalContext"]
             assert str(link_plugin) in context, (label, context)
             assert physical not in context, (label, context)
-            match = re.search(r"installed at ([^.]+)\.", context)
+            match = re.search(r"installed at (.+?)\. The skill documents", context)
             assert match is not None, context
             reported = Path(match.group(1))
             assert reported == link_plugin, (label, reported, link_plugin)
