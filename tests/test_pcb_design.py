@@ -806,6 +806,36 @@ def test_commands_without_records_report_finding_without_traceback() -> None:
                 assert finding_re.search(proc.stderr) is not None, (label, argv, proc.stderr)
 
 
+def test_session_start_hook_reports_logical_plugin_path() -> None:
+    """The SessionStart hook uses CLAUDE_PLUGIN_ROOT when set, or the logical link path."""
+    import os
+    hook_real = ROOT / "plugins/cad-skills"
+    with tempfile.TemporaryDirectory(prefix="pcb-hook-") as tmp:
+        link_plugin = Path(tmp) / "linked-plugin"
+        link_plugin.symlink_to(hook_real, target_is_directory=True)
+        link_hook = link_plugin / "hooks/session-start.sh"
+        physical = str(hook_real.resolve())
+        base_env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_ROOT"}
+        cases = [
+            ("without_var", str(link_hook), base_env),
+            ("with_var", str(hook_real / "hooks/session-start.sh"), {**base_env, "CLAUDE_PLUGIN_ROOT": str(link_plugin)}),
+        ]
+        for label, script, env in cases:
+            proc = subprocess.run(["bash", script], capture_output=True, text=True, env=env)
+            assert proc.returncode == 0, (label, proc.stderr)
+            payload = json.loads(proc.stdout)
+            context = payload["hookSpecificOutput"]["additionalContext"]
+            assert str(link_plugin) in context, (label, context)
+            assert physical not in context, (label, context)
+            match = re.search(r"installed at ([^.]+)\.", context)
+            assert match is not None, context
+            reported = Path(match.group(1))
+            assert reported == link_plugin, (label, reported, link_plugin)
+            help_proc = subprocess.run(["uv", "run", str(reported / "skills/pcb-design/scripts/pcb.py"), "--help"],
+                                       capture_output=True, text=True)
+            assert help_proc.returncode == 0, (label, help_proc.stderr)
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 

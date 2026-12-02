@@ -4,7 +4,11 @@
 # These paths are relative to the root of the plugin, not to the project of the user.
 set -eu
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ]; then
+  root="${CLAUDE_PLUGIN_ROOT}"
+else
+  root="$(cd -L "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -L)"
+fi
 
 context="The cad-skills plugin is installed at ${root}. The skill documents show script paths such as skills/NAME/scripts/FILE.py. Resolve these paths against ${root}, not against the current directory. Run all Python with uv."
 
