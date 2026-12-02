@@ -836,14 +836,15 @@ def test_session_start_hook_reports_logical_plugin_path() -> None:
             assert help_proc.returncode == 0, (label, help_proc.stderr)
 
 
-        # A tab in CLAUDE_PLUGIN_ROOT still produces JSON.
-        tab_dir = Path(tmp) / "linked\tplugin"
-        tab_dir.symlink_to(hook_real, target_is_directory=True)
-        tab_proc = subprocess.run(["bash", str(hook_real / "hooks/session-start.sh")], capture_output=True, text=True,
-                                  env={**base_env, "CLAUDE_PLUGIN_ROOT": str(tab_dir)})
-        assert tab_proc.returncode == 0, tab_proc.stderr
-        tab_ctx = json.loads(tab_proc.stdout)["hookSpecificOutput"]["additionalContext"]
-        assert str(tab_dir) in tab_ctx, tab_ctx
+        # A tab or form feed in CLAUDE_PLUGIN_ROOT still produces JSON.
+        for suffix in ("linked\tplugin", "linked\fplugin"):
+            ctrl_dir = Path(tmp) / suffix
+            ctrl_dir.symlink_to(hook_real, target_is_directory=True)
+            ctrl_proc = subprocess.run(["bash", str(hook_real / "hooks/session-start.sh")], capture_output=True, text=True,
+                                       env={**base_env, "CLAUDE_PLUGIN_ROOT": str(ctrl_dir)})
+            assert ctrl_proc.returncode == 0, (suffix, ctrl_proc.stderr)
+            ctrl_ctx = json.loads(ctrl_proc.stdout)["hookSpecificOutput"]["additionalContext"]
+            assert str(ctrl_dir) in ctrl_ctx, (suffix, ctrl_ctx)
 
 
 def test_runtime_inventory_matches_env_json() -> None:
