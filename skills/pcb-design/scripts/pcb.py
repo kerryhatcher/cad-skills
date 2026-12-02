@@ -374,6 +374,42 @@ VERSION_COMMANDS = {
     "pcbnew": ["/usr/bin/python3", "-c", "import pcbnew; print(pcbnew.GetBuildVersion())"],
 }
 
+INVENTORY_EXECUTABLES = ("kicad-cli", "ngspice", "uv", "/usr/bin/python3", "pdftoppm", "pdftotext")
+INVENTORY_PROBE = (
+    "import importlib.metadata, importlib.util, json, os, shutil; "
+    f"execs = [e for e in {list(INVENTORY_EXECUTABLES)!r} if shutil.which(e)]; "
+    "dists = {d.metadata['Name'] for d in importlib.metadata.distributions() if d.metadata.get('Name')}; "
+    "mods = set(dists); "
+    "mods.add('pcbnew') if importlib.util.find_spec('pcbnew') is not None else None; "
+    "lower = {m.lower() for m in mods}; "
+    "absent = []; "
+    "absent.append('java') if shutil.which('java') is None else None; "
+    "absent.append('freerouting') if shutil.which('freerouting') is None else None; "
+    "absent.append('kicad-skip') if 'kicad-skip' not in lower and importlib.util.find_spec('skip') is None else None; "
+    "absent.append('skidl') if 'skidl' not in lower and importlib.util.find_spec('skidl') is None else None; "
+    "absent.append('stock-3d-models') if not (os.path.isdir('/usr/share/kicad/3dmodels') and os.listdir('/usr/share/kicad/3dmodels')) else None; "
+    "print(json.dumps({'executables': execs, 'python_modules': sorted(mods, key=str.lower), 'absent': absent}))"
+)
+
+
+def measure_inventory(image: str | None) -> dict | None:
+    """Measure the executables, Python modules and absent items of the runtime."""
+    with tempfile.TemporaryDirectory(prefix="pcb-inv-") as tmp:
+        try:
+            proc = subprocess.run(container_argv(image, Path(tmp), ["/usr/bin/python3", "-c", INVENTORY_PROBE]),
+                                  capture_output=True, text=True, timeout=300)
+        except OSError:
+            return None
+    if proc.returncode != 0:
+        return None
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if not lines:
+        return None
+    try:
+        return json.loads(lines[-1])
+    except ValueError:
+        return None
+
 
 def measure_tools(image: str | None, tools: tuple | None = None) -> dict:
     """Run the version commands of the named tools only (all tools when tools is None).
@@ -543,7 +579,7 @@ def project_arg(path: str) -> Path:
 
 def cmd_env(args) -> int:
     report = {"podman": shutil.which("podman") is not None, "image": None, "image_id": None, "tools": None,
-              "lock": None}
+              "inventory": None, "lock": None}
     lock = None
     if args.project:
         project = project_arg(args.project)
@@ -560,7 +596,7 @@ def cmd_env(args) -> int:
     if route == "native":
         native_check()
         report.update({"execution": "native", "image": None, "image_id": None, "status": "measured",
-                       "tools": measure_tools(None)})
+                       "tools": measure_tools(None), "inventory": measure_inventory(None)})
         return emit(report, args.json, OK)
     image = args.image or DEFAULT_IMAGE
     if lock is not None:
@@ -573,6 +609,7 @@ def cmd_env(args) -> int:
         say("runtime.image_missing", f"The image {image} is not present. Build it (references/runtime.md).")
         return emit(report, args.json, INVOCATION)
     report["tools"] = measure_tools(image)
+    report["inventory"] = measure_inventory(image)
     report["status"] = "measured"
     if lock is not None and report["lock"]:
         matches = report["lock"]["digest"].split(":")[-1] == report["image_id"].split(":")[-1]

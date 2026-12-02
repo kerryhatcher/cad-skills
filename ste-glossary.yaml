@@ -567,6 +567,18 @@ technical_nouns:
   - word: "fiducial"
   - word: "footprint"
   - word: "Freerouting"
+  - word: "Specctra DSN"
+  - word: "SES"
+  - word: "thumbstick"
+  - word: "executable"
+    inflections: ["executables"]
+  - word: "Java"
+  - word: "pdftoppm"
+  - word: "pdftotext"
+  - word: "numpy"
+  - word: "kicad-skip"
+  - word: "3D model"
+    inflections: ["3D models"]
   - word: "Gerber"
   - word: "hash"
   - word: "impedance"

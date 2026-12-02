@@ -23,6 +23,115 @@ The runtime is the local image `localhost/cad-skills-pcb:b6`, built from `runtim
 
 Run `uv run scripts/pcb.py env --project PROJECT` to measure the versions again.
 
+## Image contents
+
+Do not install a package at run time. A probe with `uv run --with` is a package installation.
+
+### Executables
+
+The image includes these executables for the agent:
+
+- `kicad-cli`
+- `ngspice`
+- `uv`
+- `/usr/bin/python3`
+- `pdftoppm`
+- `pdftotext`
+
+### Python modules
+
+The `/usr/bin/python3` environment lets the agent import `pcbnew`, `numpy` and the other packages below (measured with `importlib.metadata` and `pcbnew`):
+
+```text
+autocommand
+bcrypt
+beautifulsoup4
+certifi
+chardet
+charset-normalizer
+click
+colorama
+commentjson
+coverage
+coveralls
+cryptography
+decorator
+docopt
+execnet
+filelock
+flake8
+freetype-py
+idna
+inflect
+inflection
+iniconfig
+InteractiveHtmlBom
+jaraco.context
+jaraco.functools
+jaraco.text
+kiauto
+kibom
+kibot
+kicost
+kicost_digikey_api_v3
+kicost_digikey_api_v4
+kikit
+lark
+lxml
+markdown2
+mccabe
+mistune
+more-itertools
+numpy
+packaging
+pcbnew
+pillow
+pip
+pluggy
+psutil
+pybars3
+pycairo
+pycodestyle
+pyflakes
+PyMeta3
+pyOpenSSL
+pytest
+pytest-xdist
+python-dateutil
+PyYAML
+qrcodegen
+reportlab
+requests
+requests-file
+rlPyCairo
+setuptools
+shapely
+six
+soupsieve
+tldextract
+tqdm
+typeguard
+typing_extensions
+urllib3
+validators
+wheel
+wxPython
+XlsxWriter
+xvfbwrapper
+zipp
+zstd
+```
+
+### Absent items
+
+These items are absent from the image:
+
+- `java` (Java)
+- `freerouting` (Freerouting)
+- `kicad-skip`
+- `skidl` (SKiDL)
+- `stock-3d-models` (the stock 3D models)
+
 ## Image identity for the gui adapter
 
 The controller certifies the gui update adapter only for the measured image IDs in `GUI_IMAGE_IDS`. A matching KiCad version alone does not satisfy the check. Another image ID exits 2 with `update.adapter_unavailable`, and the manual route stays available. The standalone rebuild (see below) has another ID, so it needs its own measurement before certification.

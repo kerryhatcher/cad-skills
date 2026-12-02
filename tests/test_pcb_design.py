@@ -836,6 +836,36 @@ def test_session_start_hook_reports_logical_plugin_path() -> None:
             assert help_proc.returncode == 0, (label, help_proc.stderr)
 
 
+def test_runtime_inventory_matches_env_json() -> None:
+    """The measured inventory in env --json matches the lists in references/runtime.md."""
+    pcb = load_pcb_module()
+    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+        print("  skip test_runtime_inventory_matches_env_json (image absent)")
+        return
+    proc = subprocess.run(PCB + ["env", "--image", pcb.DEFAULT_IMAGE, "--json"], capture_output=True, text=True, cwd=SKILL)
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(proc.stdout)
+    inv = report["inventory"]
+    assert isinstance(inv, dict), report
+    doc = (SKILL / "references/runtime.md").read_text(encoding="utf-8")
+    assert "Do not install a package at run time. A probe with `uv run --with` is a package installation." in doc
+
+    def section(heading: str) -> str:
+        start = doc.index(f"### {heading}\n")
+        rest = doc[start + len(f"### {heading}\n"):]
+        end = re.search(r"(?m)^##+ ", rest)
+        return rest[:end.start()] if end else rest
+
+    doc_execs = re.findall(r"(?m)^- `([^`]+)`", section("Executables"))
+    mod_block = re.search(r"```text\n(.*?)\n```", section("Python modules"), re.S)
+    assert mod_block is not None
+    doc_mods = [line.strip() for line in mod_block.group(1).splitlines() if line.strip()]
+    doc_absent = re.findall(r"(?m)^- `([^`]+)`", section("Absent items"))
+    assert inv["executables"] == doc_execs, (inv["executables"], doc_execs)
+    assert inv["python_modules"] == doc_mods, (inv["python_modules"], doc_mods)
+    assert inv["absent"] == doc_absent, (inv["absent"], doc_absent)
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 
