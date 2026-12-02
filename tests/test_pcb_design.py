@@ -1249,6 +1249,13 @@ def test_place_moves_rotates_flips_and_preserves_parity() -> None:
         assert huge_proc.returncode == 2 and "place.table_invalid" in huge_proc.stderr, huge_proc.stderr
         assert "Traceback" not in huge_proc.stderr
 
+        over_limit_tbl = root / "over-limit-int.yaml"
+        over_limit_tbl.write_text(f"- ref: R1\n  x: {'9' * 5001}\n  y: 106\n  rotation: 0\n  side: top\n",
+                                  encoding="utf-8")
+        over_proc = run_pcb(project, "place", "--table", str(over_limit_tbl))
+        assert over_proc.returncode == 2 and "place.table_invalid" in over_proc.stderr, over_proc.stderr
+        assert "Traceback" not in over_proc.stderr
+
         dup_tbl = root / "dup.yaml"
         dup_tbl.write_text(yaml.safe_dump([
             {"ref": "R1", "x": 115, "y": 110, "rotation": 0, "side": "top"},
@@ -1482,7 +1489,32 @@ def test_place_verify_board_refuses_mutations():
         lay[1] = pcb.sexp.Quoted("B.SilkS")
     assert_refused(with_r1_mutation(mut_fp_gfx), "footprint graphic layer")
 
-    # 5. Board setup changed.
+    # 5. Footprint graphic endpoint coordinate shifted on listed footprint.
+    def mut_fp_line_start(_t, fp):
+        line = next(c for c in fp[2:] if isinstance(c, list) and c and str(c[0]) == "fp_line")
+        start = pcb.sexp.child(line, "start")
+        start[1] = str(float(start[1]) + 1.0)
+    assert_refused(with_r1_mutation(mut_fp_line_start), "fp_line start coordinate")
+
+    # 6. Footprint property text effects (font size) changed on listed footprint.
+    def mut_prop_effects(_t, fp):
+        ref_prop = next(c for c in fp[2:] if isinstance(c, list) and c and str(c[0]) == "property"
+                        and str(c[1]) == "Reference")
+        eff = pcb.sexp.child(ref_prop, "effects")
+        font = pcb.sexp.child(eff, "font")
+        sz = pcb.sexp.child(font, "size")
+        sz[1] = "2"
+    assert_refused(with_r1_mutation(mut_prop_effects), "property font size")
+
+    # 7. Footprint property position shifted on listed footprint.
+    def mut_prop_at(_t, fp):
+        ref_prop = next(c for c in fp[2:] if isinstance(c, list) and c and str(c[0]) == "property"
+                        and str(c[1]) == "Reference")
+        pat = pcb.sexp.child(ref_prop, "at")
+        pat[1] = str(float(pat[1]) + 1.0)
+    assert_refused(with_r1_mutation(mut_prop_at), "property at position")
+
+    # 8. Board setup changed.
     def mut_setup(t, _fp):
         setup = pcb.sexp.child(t, "setup")
         clr = pcb.sexp.child(setup, "pad_to_mask_clearance")

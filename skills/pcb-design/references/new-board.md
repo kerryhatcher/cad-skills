@@ -17,7 +17,19 @@ This procedure builds a new bare board from an empty KiCad project or from a cop
 11. Route the board manually (see `placement-routing.md`).
 12. Run `pcb.py drc --refill-zones`.
 13. Update `${PROJECT}/mechanical/board-interface.json` with the current outline, holes, height limits and `board_sha256` of the saved board.
-14. Run `pcb.py interface --project DIR --record-review --reviewer NAME --examined /board_sha256` (add each other changed JSON pointer with `--examined`).
+14. Run `pcb.py interface --project DIR --record-review --reviewer NAME` with `--examined` pointers.
+    - For the first inspection (no prior review), give `--examined` for each top-level field of `board-interface.json`:
+
+      ```text
+      --examined /board_revision --examined /board_sha256 --examined /connector_frames \
+      --examined /cutouts --examined /dimension_owners --examined /enclosure_clearance_mm \
+      --examined /geometry_tolerance_mm --examined /height_limits --examined /holes \
+      --examined /origin_mm --examined /outline --examined /schema_id \
+      --examined /schema_version --examined /thickness_mm --examined /units
+      ```
+
+      Add `--examined /extensions` if the record has that field.
+    - For a subsequent inspection, give `--examined` for each changed JSON pointer (for example `/board_sha256`).
 15. Run `pcb.py export`, then run `pcb.py check --for ready`.
 
 ## Measured limits

@@ -1306,7 +1306,7 @@ def load_placement_table(path: Path) -> list[dict]:
     try:
         raw = path.read_text(encoding="utf-8")
         data = yaml.load(raw, Loader=_NoDupLoader)  # noqa: S506 - SafeLoader subclass
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as err:
         raise Refusal("place.table_invalid", f"{path}: Cannot parse YAML table: {err}", INVOCATION)
     if isinstance(data, dict) and set(data) == {"placements"} and isinstance(data["placements"], list):
         rows = data["placements"]
@@ -1453,32 +1453,111 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
             raise Refusal("place.unexpected_change",
                           f"Footprint {ref} pad {bp[1]} drill, size, net or attributes changed.", VIOLATION)
 
-    def strip_geo(node: list, is_flipped: bool) -> list:
-        """Keep invariant fields of a property or footprint graphic; check layer mirror explicitly."""
-        out_n = [str(node[0])]
-        idx = 1
-        while idx < len(node) and not isinstance(node[idx], list):
-            out_n.append(str(node[idx]))
-            idx += 1
-        for c in node[idx:]:
-            if not isinstance(c, list) or not c:
-                out_n.append(c)
-                continue
-            ctag = str(c[0])
-            if ctag in ("at", "start", "end", "mid", "center", "pts", "effects"):
-                continue
-            if ctag == "layer" and len(c) >= 2:
-                out_n.append(["layer", _flip_layer_name(str(c[1])) if is_flipped else str(c[1])])
+    def _norm_effects(node: list, is_flipped: bool) -> list:
+        """Keep font and other text effects unchanged; toggle justify mirror only on flip."""
+        out_e = ["effects"]
+        jtokens: set[str] = set()
+        for item in node[1:]:
+            if isinstance(item, list) and item and str(item[0]) == "justify":
+                jtokens.update(str(tok) for tok in item[1:])
             else:
-                out_n.append(c)
-        return out_n
+                out_e.append(item)
+        if is_flipped:
+            jtokens ^= {"mirror"}
+        if jtokens:
+            out_e.append(["justify", *sorted(jtokens)])
+        return out_e
 
-    if [strip_geo(p, flipped) for p in b_props] != [strip_geo(p, False) for p in a_props]:
-        raise Refusal("place.unexpected_change", f"Footprint {ref} properties changed beyond geometry or flip.",
-                      VIOLATION)
-    if [strip_geo(g, flipped) for g in b_gfx] != [strip_geo(g, False) for g in a_gfx]:
-        raise Refusal("place.unexpected_change", f"Footprint {ref} graphics changed beyond geometry or flip.",
-                      VIOLATION)
+    def _check_xy(b_xy: list, a_xy: list, is_flipped: bool, label: str) -> None:
+        if len(b_xy) != len(a_xy) or len(b_xy) < 3:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} {label} coordinate shape changed.", VIOLATION)
+        bx, by = float(b_xy[1]), float(b_xy[2])
+        ax, ay = float(a_xy[1]), float(a_xy[2])
+        want_y = -by if is_flipped else by
+        if abs(ax - bx) > 1e-3 or abs(ay - want_y) > 1e-3:
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} {label} moved to {[ax, ay]}, expected {[bx, want_y]}.", VIOLATION)
+        if b_xy[3:] != a_xy[3:]:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} {label} attributes changed.", VIOLATION)
+
+    def _check_text_at(b_at: list, a_at: list, is_flipped: bool, label: str) -> None:
+        bx, by, bang = _norm_at(b_at)
+        ax, ay, aang = _norm_at(a_at)
+        want_y = -by if is_flipped else by
+        want_ang = ((b_rot - bang) + a_rot) if is_flipped else (bang + (a_rot - b_rot))
+        ang_mod180 = (aang - want_ang + 90.0) % 180.0 - 90.0
+        if abs(ax - bx) > 1e-3 or abs(ay - want_y) > 1e-3 or abs(ang_mod180) > 1e-3:
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} {label} moved to {[ax, ay, aang]}, expected {[bx, want_y, want_ang % 360]}.",
+                          VIOLATION)
+        if b_at[4:] != a_at[4:]:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} {label} flags changed.", VIOLATION)
+
+    def _compare_item(b_node: list, a_node: list, is_flipped: bool, kind: str) -> None:
+        if str(b_node[0]) != str(a_node[0]):
+            raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} type changed.", VIOLATION)
+        bi, ai = 1, 1
+        b_head, a_head = [], []
+        while bi < len(b_node) and not isinstance(b_node[bi], list):
+            b_head.append(str(b_node[bi]))
+            bi += 1
+        while ai < len(a_node) and not isinstance(a_node[ai], list):
+            a_head.append(str(a_node[ai]))
+            ai += 1
+        if b_head != a_head:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} header changed.", VIOLATION)
+        b_rest_items, a_rest_items = [], []
+        b_children, a_children = b_node[bi:], a_node[ai:]
+        if len(b_children) != len(a_children):
+            raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} structure changed.", VIOLATION)
+        for bc, ac in zip(b_children, a_children):
+            if not (isinstance(bc, list) and isinstance(ac, list) and bc and ac):
+                b_rest_items.append(bc)
+                a_rest_items.append(ac)
+                continue
+            btag, atag = str(bc[0]), str(ac[0])
+            if btag != atag:
+                raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} child {btag} changed to {atag}.",
+                              VIOLATION)
+            if btag in ("start", "end", "mid", "center"):
+                _check_xy(bc, ac, is_flipped, f"{kind} {btag}")
+            elif btag == "pts":
+                if len(bc) != len(ac):
+                    raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} point count changed.", VIOLATION)
+                for bp_xy, ap_xy in zip(bc[1:], ac[1:]):
+                    if not (isinstance(bp_xy, list) and isinstance(ap_xy, list) and bp_xy and ap_xy
+                            and str(bp_xy[0]) == str(ap_xy[0])):
+                        raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} point shape changed.",
+                                      VIOLATION)
+                    if str(bp_xy[0]) == "xy":
+                        _check_xy(bp_xy, ap_xy, is_flipped, f"{kind} xy")
+                    elif bp_xy != ap_xy:
+                        raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} curve point changed.",
+                                      VIOLATION)
+            elif btag == "at":
+                _check_text_at(bc, ac, is_flipped, f"{kind} at")
+            elif btag == "effects":
+                if json.dumps(_norm_effects(bc, is_flipped)) != json.dumps(_norm_effects(ac, False)):
+                    raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} text effects changed.", VIOLATION)
+            elif btag == "layer" and len(bc) >= 2 and len(ac) >= 2:
+                want_l = _flip_layer_name(str(bc[1])) if is_flipped else str(bc[1])
+                if str(ac[1]) != want_l or bc[2:] != ac[2:]:
+                    raise Refusal("place.unexpected_change",
+                                  f"Footprint {ref} {kind} layer changed to {ac[1]}, expected {want_l}.", VIOLATION)
+            else:
+                b_rest_items.append(bc)
+                a_rest_items.append(ac)
+        if json.dumps(b_rest_items) != json.dumps(a_rest_items):
+            raise Refusal("place.unexpected_change", f"Footprint {ref} {kind} attributes changed.", VIOLATION)
+
+    if len(b_props) != len(a_props):
+        raise Refusal("place.unexpected_change", f"Footprint {ref} property count changed.", VIOLATION)
+    for bp_node, ap_node in zip(b_props, a_props):
+        _compare_item(bp_node, ap_node, flipped, "property")
+    if len(b_gfx) != len(a_gfx):
+        raise Refusal("place.unexpected_change", f"Footprint {ref} graphic count changed.", VIOLATION)
+    for bg_node, ag_node in zip(b_gfx, a_gfx):
+        _compare_item(bg_node, ag_node, flipped, str(bg_node[0]))
 
 
 def verify_place_board(prior_text: str, after_text: str, rows: list[dict]) -> None:
