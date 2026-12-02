@@ -927,6 +927,85 @@ def test_drc_refill_clears_hole_and_edge_clearance() -> None:
         assert "copper_edge_clearance" not in after_rules, after_rules
 
 
+def test_init_creates_valid_records_and_protects_existing() -> None:
+    """pcb.py init creates validated records for a kicad-only project, never overwrites them, and keeps KiCad bytes."""
+    pcb = load_pcb_module()
+    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+        print("  skip test_init_creates_valid_records_and_protects_existing (image absent)")
+        return
+    oshpark = ROOT / "skills/pcb-fab-package/supplier/profiles/oshpark-two-layer.yaml"
+    with tempfile.TemporaryDirectory(prefix="pcb-init-") as tmp:
+        root = Path(tmp)
+        # Wrong KiCad file names are refused without renaming.
+        wrong = root / "wrong"
+        (wrong / "kicad").mkdir(parents=True)
+        (wrong / "kicad/hid.kicad_pro").write_text("{}\n")
+        (wrong / "kicad/hid.kicad_sch").write_text("(kicad_sch)\n")
+        (wrong / "kicad/hid.kicad_pcb").write_text("(kicad_pcb)\n")
+        bad_names = run_pcb(wrong, "init", "--supplier-profile", str(oshpark))
+        assert bad_names.returncode == 2 and "init.kicad_names" in bad_names.stderr, bad_names.stderr
+        assert "kicad/board.kicad_pro" in bad_names.stderr
+        assert (wrong / "kicad/hid.kicad_pro").is_file() and not (wrong / "kicad/board.kicad_pro").exists()
+
+        # Copy only kicad/ to match an uninitialized board project.
+        project = root / "hid-layout"
+        shutil.copytree(TEMPLATE / "kicad", project / "kicad")
+        before_kicad = {p.relative_to(project).as_posix(): sha(p) for p in sorted((project / "kicad").rglob("*")) if p.is_file()}
+
+        # env reports the init recovery command when records are absent.
+        env_missing = run_pcb(project, "env")
+        assert env_missing.returncode == 2 and "pcb.py init --project" in env_missing.stderr, env_missing.stderr
+
+        # --dry-run prints the target files and writes nothing.
+        dry = run_pcb(project, "init", "--supplier-profile", str(oshpark), "--dry-run")
+        assert dry.returncode == 0, dry.stdout + dry.stderr
+        assert "toolchain.lock.json" in dry.stdout and "board.yaml" in dry.stdout
+        assert not (project / "board.yaml").exists() and not (project / "toolchain.lock.json").exists()
+
+        # Real init with OSH Park profile.
+        init_proc = run_pcb(project, "init", "--supplier-profile", str(oshpark))
+        assert init_proc.returncode == 0, init_proc.stdout + init_proc.stderr
+        after_kicad = {p.relative_to(project).as_posix(): sha(p) for p in sorted((project / "kicad").rglob("*")) if p.is_file()}
+        assert after_kicad == before_kicad
+
+        # validate.py passes on the generated project.
+        val = subprocess.run(["uv", "run", "--no-project", "--no-config", str(SKILL / "scripts/validate.py"),
+                              "--schemas", str(SKILL / "contracts/schemas"), "--project", str(project)],
+                             capture_output=True, text=True)
+        assert val.returncode == 0, val.stdout + val.stderr
+
+        # env, check, erc and drc run with no cli.input_missing finding; check stays exit 1 before review.
+        for op in ("env", "erc", "drc"):
+            proc = run_pcb(project, op)
+            assert proc.returncode == 0, (op, proc.stdout + proc.stderr)
+            assert "cli.input_missing" not in proc.stderr, (op, proc.stderr)
+        chk = run_pcb(project, "check", "--for", "ready")
+        assert chk.returncode == 1 and "cli.input_missing" not in chk.stderr, chk.stderr
+
+        # A second init exits 2 and changes no file.
+        snapshot_before = {p.relative_to(project).as_posix(): sha(p) for p in sorted(project.rglob("*")) if p.is_file()}
+        second = run_pcb(project, "init", "--supplier-profile", str(oshpark))
+        assert second.returncode == 2 and "init.records_exist" in second.stderr, second.stderr
+        snapshot_after = {p.relative_to(project).as_posix(): sha(p) for p in sorted(project.rglob("*")) if p.is_file()}
+        assert snapshot_after == snapshot_before
+
+
+def test_init_refuses_tampered_supplier_profile() -> None:
+    """init --supplier-profile refuses a profile with one changed limit with profile.hash_mismatch."""
+    oshpark = ROOT / "skills/pcb-fab-package/supplier/profiles/oshpark-two-layer.yaml"
+    with tempfile.TemporaryDirectory(prefix="pcb-init-bad-") as tmp:
+        root = Path(tmp)
+        project = root / "p"
+        shutil.copytree(TEMPLATE / "kicad", project / "kicad")
+        profile = yaml.safe_load(oshpark.read_text(encoding="utf-8"))
+        profile["limits"]["min_trace"]["value"] = 99
+        tampered = root / "tampered.yaml"
+        tampered.write_text(yaml.safe_dump(profile, sort_keys=False), encoding="utf-8")
+        proc = run_pcb(project, "init", "--supplier-profile", str(tampered))
+        assert proc.returncode == 1 and "profile.hash_mismatch" in proc.stderr, proc.stdout + proc.stderr
+        assert not (project / "board.yaml").exists() and not (project / "manufacturing").exists()
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 
