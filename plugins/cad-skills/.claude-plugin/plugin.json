@@ -1,6 +1,6 @@
 {
   "name": "cad-skills",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Skills for code-CAD with CadQuery, FEA, FDM print preparation, PrusaSlicer, and KiCad PCB and PCBA work.",
   "author": { "name": "Kerry Hatcher" },
   "homepage": "https://github.com/kerryhatcher/cad-skills",

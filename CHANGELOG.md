@@ -6,6 +6,19 @@ The version is the version of the `cad-skills` plugin.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-02
+
+### Added
+
+- `pcb-design` 1.3.0: Add `scripts/sym_flatten.py` to flatten derived KiCad symbols with `extends` for `lib_symbols`, with a KiCad 10.0.5 `74xx:74HC165` reference fixture.
+- `pcb-design` 1.3.0: Add `pcb.py place --project DIR --table FILE` and container worker `scripts/place_footprints.py` to move, rotate and flip existing footprints behind a whole-board identity comparison.
+- `pcb-design` 1.3.0: Add `references/new-board.md` after qualifying Gate G1 on a 14-part empty-board trial (derived symbol, project-local footprint and repeated sheet).
+
+### Changed
+
+- `pcb-design` 1.3.0: Update the scope table in `SKILL.md` for new boards and `pcbnew` writers (`place` and `route`).
+- `pcb-design` 1.3.0: Document the planned KiCad 11 removal of SWIG `pcbnew` in `references/runtime.md`.
+
 ## [1.3.0] - 2026-12-02
 
 ### Added
@@ -94,7 +107,8 @@ First release of the Claude Code plugin and marketplace. The plugin `cad-skills`
 - Convert all documentation, code comments and messages to ASD-STE100 Simplified Technical English (#2).
 - Add CI with actions pinned to commit hashes.
 
-[Unreleased]: https://github.com/kerryhatcher/cad-skills/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/kerryhatcher/cad-skills/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/kerryhatcher/cad-skills/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/kerryhatcher/cad-skills/compare/7776382...88fe5d3
