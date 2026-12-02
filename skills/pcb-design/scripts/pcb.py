@@ -400,7 +400,7 @@ def measure_python_version(image: str | None) -> str | None:
             proc = subprocess.run(container_argv(image, Path(tmp), ["/usr/bin/python3", "-c",
                                   "import platform; print(platform.python_version())"]),
                                   capture_output=True, text=True, timeout=300)
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             return None
     if proc.returncode != 0:
         return None

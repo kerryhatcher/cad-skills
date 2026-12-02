@@ -2,7 +2,7 @@
 name: pcb-design
 description: Edit a KiCad 10 board project with native schematic edits, check it with ERC, DRC, simulation and export checks, and prepare a neutral manufacturing export. Use for RC and small bare-board designs. Not for SKiDL circuits.
 metadata:
-  version: "1.1.1"
+  version: "1.2.0"
 ---
 
 # pcb-design
@@ -28,15 +28,16 @@ For automated electrical tests, schematic-driven simulation, visual diffs, and d
 ## Procedure
 
 1. Read `references/design-workflow.md`. It lists the decisions and the check that closes each one.
-2. Run `uv run scripts/pcb.py env --project PROJECT`. Stop if the report does not show the lock image.
-3. Edit the schematic as described in `references/native-edit.md`. Write the expected-difference file before the edit.
-4. Run `uv run scripts/pcb.py erc --project PROJECT`. Repair each unwaived violation.
-5. Update the board from the schematic with `uv run scripts/pcb.py update --project PROJECT --adapter gui --expect FILE`. `FILE` is the identity expectation that you wrote before the edit (see `references/gui-update.md`). Use the manual route for any other board edit, and follow `references/placement-routing.md`.
-6. Run `uv run scripts/pcb.py drc --project PROJECT` (add `--refill-zones` to refill the zones and save the board).
-7. Run `uv run scripts/pcb.py sim --project PROJECT` when `${PROJECT}/simulations/` exists. For simulation from the current schematic and additional test suites, use the `pcb-test-review` skill.
-8. After a board change that the wrapper made, run `uv run scripts/pcb.py interface --project PROJECT --apply --expect EXPECT`. `EXPECT` is the expectation of that operation: `${PROJECT}/out/reports/update.expect.json` (GUI update), `${PROJECT}/out/reports/settings.expect.json` (settings) or `${PROJECT}/out/reports/refill.expect.json` (refill). Otherwise record a review with `interface --record-review`.
-9. Run `uv run scripts/pcb.py export --project PROJECT` after clean ERC and DRC results.
-10. Run `uv run scripts/pcb.py check --project PROJECT --for ready`. Report the exit code and the state. Run `check --for export` after an export to compare the published files with their bound hashes. A refused run keeps its logs under `${PROJECT}/out/history/failures/`. A residual staging directory is a finding (`staging.residual`, exit 1).
+2. If the project has KiCad files and no records, run `uv run scripts/pcb.py init --project PROJECT --supplier-profile FILE`.
+3. Run `uv run scripts/pcb.py env --project PROJECT`. Stop if the report does not show the lock image.
+4. Edit the schematic as described in `references/native-edit.md`. Write the expected-difference file before the edit.
+5. Run `uv run scripts/pcb.py erc --project PROJECT`. Repair each unwaived violation.
+6. Update the board from the schematic with `uv run scripts/pcb.py update --project PROJECT --adapter gui --expect FILE`. `FILE` is the identity expectation that you wrote before the edit (see `references/gui-update.md`). Use the manual route for any other board edit, and follow `references/placement-routing.md`.
+7. Run `uv run scripts/pcb.py drc --project PROJECT` (add `--refill-zones` to refill the zones and save the board).
+8. Run `uv run scripts/pcb.py sim --project PROJECT` when `${PROJECT}/simulations/` exists. For simulation from the current schematic and additional test suites, use the `pcb-test-review` skill.
+9. After a board change that the wrapper made, run `uv run scripts/pcb.py interface --project PROJECT --apply --expect EXPECT`. `EXPECT` is the expectation of that operation: `${PROJECT}/out/reports/update.expect.json` (GUI update), `${PROJECT}/out/reports/settings.expect.json` (settings) or `${PROJECT}/out/reports/refill.expect.json` (refill). Otherwise record a review with `interface --record-review`.
+10. Run `uv run scripts/pcb.py export --project PROJECT` after clean ERC and DRC results.
+11. Run `uv run scripts/pcb.py check --project PROJECT --for ready`. Report the exit code and the state. Run `check --for export` after an export to compare the published files with their bound hashes. A refused run keeps its logs under `${PROJECT}/out/history/failures/`. A residual staging directory is a finding (`staging.residual`, exit 1).
 
 Run every command from the skill directory, or give the absolute path to `scripts/pcb.py`.
 

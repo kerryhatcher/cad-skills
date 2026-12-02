@@ -179,7 +179,7 @@ def run_suite(skills_root: Path, table: dict, key: str = "", verbose: bool = Fal
 def check_drawing_commands(out=print) -> list[dict]:
     """Run the documented pdftotext and pdftoppm drawing commands on the project-authored PDF fixture."""
     doc = ROOT / "skills/pcb-design/references/design-workflow.md"
-    fixture = ROOT / "tests/fixtures/pcb-design/drawing-fixture.pdf"
+    fixture = ROOT / "tests/fixtures/drawing/drawing-fixture.pdf"
     if not doc.is_file() or not fixture.is_file():
         return []
     text = doc.read_text(encoding="utf-8")
