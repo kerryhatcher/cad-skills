@@ -845,6 +845,13 @@ def test_session_start_hook_reports_logical_plugin_path() -> None:
             assert ctrl_proc.returncode == 0, (suffix, ctrl_proc.stderr)
             ctrl_ctx = json.loads(ctrl_proc.stdout)["hookSpecificOutput"]["additionalContext"]
             assert str(ctrl_dir) in ctrl_ctx, (suffix, ctrl_ctx)
+        # If uv cannot start Python, the hook falls through to jq or python3 and still outputs JSON.
+        fb_proc = subprocess.run(["bash", str(hook_real / "hooks/session-start.sh")], capture_output=True, text=True,
+                                 env={**base_env, "CLAUDE_PLUGIN_ROOT": str(link_plugin),
+                                      "UV_PYTHON": "/nonexistent/cad-review-python"})
+        assert fb_proc.returncode == 0, fb_proc.stderr
+        fb_ctx = json.loads(fb_proc.stdout)["hookSpecificOutput"]["additionalContext"]
+        assert str(link_plugin) in fb_ctx, fb_ctx
 
 
 def test_runtime_inventory_matches_env_json() -> None:

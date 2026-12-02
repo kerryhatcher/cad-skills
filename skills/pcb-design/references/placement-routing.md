@@ -10,7 +10,7 @@ The agent places and routes the parts in KiCad. The CLI checks the result. The C
    CAUTION: Do not fill zones with `pcbnew.ZONE_FILLER`. A board that `pcbnew` loads does not use the rules of the project. The fill can put copper too near to holes and to the board edge.
 
 3. If the project has records, refill the zones with `pcb.py drc --refill-zones`. This command is the only supported zone refill. The command compares the two versions of the board. It saves the board only if all changes are in the zone-fill cache.
-4. If the project has records, run `drc` with schematic parity. A parity finding is never waived by a KiCad UI exclusion alone.
+4. If the project has records, run `drc` with schematic parity. A KiCad UI exclusion alone does not waive a parity finding.
 5. If the project has records, record the interface with `interface --record-review` after the outline or the holes change.
 
 ### Project without records
