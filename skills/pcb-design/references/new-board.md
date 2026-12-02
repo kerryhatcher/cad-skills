@@ -16,8 +16,9 @@ This procedure builds a new bare board from an empty KiCad project or from a cop
 10. Run `pcb.py place --project DIR --table FILE`.
 11. Route the board manually (see `placement-routing.md`).
 12. Run `pcb.py drc --refill-zones`.
-13. Run `pcb.py interface --record-review`.
-14. Run `pcb.py export`, then run `pcb.py check --for ready`.
+13. Update `${PROJECT}/mechanical/board-interface.json` with the current outline, holes, height limits and `board_sha256` of the saved board.
+14. Run `pcb.py interface --project DIR --record-review --reviewer NAME --examined /board_sha256` (add each other changed JSON pointer with `--examined`).
+15. Run `pcb.py export`, then run `pcb.py check --for ready`.
 
 ## Measured limits
 

@@ -25,6 +25,8 @@ jobs:
         run: uv run tests/test_project_io.py
       - name: Skill package checks and snippet routing
         run: uv run tests/test_skill_packages.py
+      - name: Derived symbol flattener
+        run: uv run tests/test_sym_flatten.py
       - name: List the environment of each snippet block
         run: uv run tests/test_snippets.py --dry-run
   snippets:

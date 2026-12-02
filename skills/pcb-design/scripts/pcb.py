@@ -1294,9 +1294,12 @@ def load_placement_table(path: Path) -> list[dict]:
         seen_keys = set()
         for key_node, _ in node.value:
             key = loader.construct_object(key_node, deep=deep)
-            if key in seen_keys:
-                raise yaml.YAMLError(f"duplicate key {key!r}")
-            seen_keys.add(key)
+            try:
+                if key in seen_keys:
+                    raise yaml.YAMLError(f"duplicate key {key!r}")
+                seen_keys.add(key)
+            except TypeError as err:
+                raise yaml.YAMLError(f"unhashable mapping key: {err}")
         return loader.construct_mapping(node, deep=deep)
 
     _NoDupLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
@@ -1328,7 +1331,15 @@ def load_placement_table(path: Path) -> list[dict]:
         seen.add(ref)
         for coord in ("x", "y", "rotation"):
             val = row[coord]
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise Refusal("place.table_invalid", f"{path}: Row {i} field {coord} must be a finite number.",
+                              INVOCATION)
+            try:
+                fval = float(val)
+            except OverflowError:
+                raise Refusal("place.table_invalid", f"{path}: Row {i} field {coord} is outside the finite float range.",
+                              INVOCATION)
+            if not math.isfinite(fval):
                 raise Refusal("place.table_invalid", f"{path}: Row {i} field {coord} must be a finite number.",
                               INVOCATION)
         side = row["side"]
@@ -1337,6 +1348,175 @@ def load_placement_table(path: Path) -> list[dict]:
         out.append({"ref": ref, "x": float(row["x"]), "y": float(row["y"]),
                     "rotation": float(row["rotation"]), "side": side})
     return out
+
+
+def _flip_layer_name(name: str) -> str:
+    """Mirror a front/back KiCad layer name across the board."""
+    if name.startswith("F."):
+        return "B." + name[2:]
+    if name.startswith("B."):
+        return "F." + name[2:]
+    return name
+
+
+def _norm_at(node: list) -> tuple[float, float, float]:
+    x = float(node[1])
+    y = float(node[2])
+    ang = float(node[3]) if len(node) > 3 else 0.0
+    return x, y, ang
+
+
+def _angle_diff(a: float, b: float) -> float:
+    return (a - b + 180.0) % 360.0 - 180.0
+
+
+def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None:
+    """Compare one listed footprint structurally: only requested position, rotation and flip may change."""
+    ref = row["ref"]
+    if str(before_fp[1]) != str(after_fp[1]):
+        raise Refusal("place.unexpected_change", f"Footprint {ref} library ID changed.", VIOLATION)
+    b_layer_node = sexp.child(before_fp, "layer")
+    a_layer_node = sexp.child(after_fp, "layer")
+    b_layer = str(b_layer_node[1]) if b_layer_node and len(b_layer_node) >= 2 else ""
+    a_layer = str(a_layer_node[1]) if a_layer_node and len(a_layer_node) >= 2 else ""
+    want_layer = "B.Cu" if row["side"] == "bottom" else "F.Cu"
+    if a_layer != want_layer:
+        raise Refusal("place.unexpected_change", f"Footprint {ref} is on {a_layer}, expected {want_layer}.", VIOLATION)
+    flipped = b_layer != a_layer
+
+    b_at_node = sexp.child(before_fp, "at")
+    a_at_node = sexp.child(after_fp, "at")
+    if b_at_node is None or a_at_node is None:
+        raise Refusal("place.unexpected_change", f"Footprint {ref} has no position.", VIOLATION)
+    _, _, b_rot = _norm_at(b_at_node)
+    ax, ay, a_rot = _norm_at(a_at_node)
+    if (abs(ax - row["x"]) > 1e-3 or abs(ay - row["y"]) > 1e-3
+            or abs(_angle_diff(a_rot, row["rotation"])) > 1e-3):
+        raise Refusal("place.unexpected_change",
+                      f"Footprint {ref} ended at {[ax, ay, a_rot]}, expected {[row['x'], row['y'], row['rotation']]}.",
+                      VIOLATION)
+
+    def fp_groups(fp: list):
+        fixed, pads, props, graphics = [], [], [], []
+        for item in fp[2:]:
+            if not isinstance(item, list) or not item:
+                fixed.append(item)
+                continue
+            tag = str(item[0])
+            if tag in ("at", "layer"):
+                continue
+            if tag == "pad":
+                pads.append(item)
+            elif tag == "property":
+                props.append(item)
+            elif tag.startswith("fp_"):
+                graphics.append(item)
+            else:
+                fixed.append(item)
+        return fixed, pads, props, graphics
+
+    b_fixed, b_pads, b_props, b_gfx = fp_groups(before_fp)
+    a_fixed, a_pads, a_props, a_gfx = fp_groups(after_fp)
+    if json.dumps(b_fixed) != json.dumps(a_fixed):
+        raise Refusal("place.unexpected_change", f"Footprint {ref} metadata or attributes changed.", VIOLATION)
+
+    if len(b_pads) != len(a_pads):
+        raise Refusal("place.unexpected_change", f"Footprint {ref} pad count changed.", VIOLATION)
+    for bp, ap in zip(b_pads, a_pads):
+        # Pad header tokens: ["pad", number, type, shape]
+        if [str(x) for x in bp[:4]] != [str(x) for x in ap[:4]]:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} pad type or shape changed.", VIOLATION)
+        b_pat, a_pat = sexp.child(bp, "at"), sexp.child(ap, "at")
+        if b_pat is None or a_pat is None:
+            raise Refusal("place.unexpected_change", f"Footprint {ref} pad position missing.", VIOLATION)
+        bpx, bpy, bpang = _norm_at(b_pat)
+        apx, apy, apang = _norm_at(a_pat)
+        want_px = bpx
+        want_py = -bpy if flipped else bpy
+        want_pang = ((b_rot - bpang) + a_rot) if flipped else (bpang + (a_rot - b_rot))
+        if (abs(apx - want_px) > 1e-3 or abs(apy - want_py) > 1e-3
+                or abs(_angle_diff(apang, want_pang)) > 1e-3):
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} pad {bp[1]} moved to {[apx, apy, apang]}, expected {[want_px, want_py, want_pang % 360]}.",
+                          VIOLATION)
+        b_layers = sexp.child(bp, "layers")
+        a_layers = sexp.child(ap, "layers")
+        want_layers = ([_flip_layer_name(str(x)) for x in b_layers[1:]] if flipped else [str(x) for x in b_layers[1:]]) if b_layers else []
+        got_layers = [str(x) for x in a_layers[1:]] if a_layers else []
+        if got_layers != want_layers:
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} pad {bp[1]} layers changed to {got_layers}, expected {want_layers}.",
+                          VIOLATION)
+        b_rest = [c for c in bp[4:] if not (isinstance(c, list) and c and str(c[0]) in ("at", "layers"))]
+        a_rest = [c for c in ap[4:] if not (isinstance(c, list) and c and str(c[0]) in ("at", "layers"))]
+        if json.dumps(b_rest) != json.dumps(a_rest):
+            raise Refusal("place.unexpected_change",
+                          f"Footprint {ref} pad {bp[1]} drill, size, net or attributes changed.", VIOLATION)
+
+    def strip_geo(node: list, is_flipped: bool) -> list:
+        """Keep invariant fields of a property or footprint graphic; check layer mirror explicitly."""
+        out_n = [str(node[0])]
+        idx = 1
+        while idx < len(node) and not isinstance(node[idx], list):
+            out_n.append(str(node[idx]))
+            idx += 1
+        for c in node[idx:]:
+            if not isinstance(c, list) or not c:
+                out_n.append(c)
+                continue
+            ctag = str(c[0])
+            if ctag in ("at", "start", "end", "mid", "center", "pts", "effects"):
+                continue
+            if ctag == "layer" and len(c) >= 2:
+                out_n.append(["layer", _flip_layer_name(str(c[1])) if is_flipped else str(c[1])])
+            else:
+                out_n.append(c)
+        return out_n
+
+    if [strip_geo(p, flipped) for p in b_props] != [strip_geo(p, False) for p in a_props]:
+        raise Refusal("place.unexpected_change", f"Footprint {ref} properties changed beyond geometry or flip.",
+                      VIOLATION)
+    if [strip_geo(g, flipped) for g in b_gfx] != [strip_geo(g, False) for g in a_gfx]:
+        raise Refusal("place.unexpected_change", f"Footprint {ref} graphics changed beyond geometry or flip.",
+                      VIOLATION)
+
+
+def verify_place_board(prior_text: str, after_text: str, rows: list[dict]) -> None:
+    """Whole-board structural verification for pcb.py place.
+
+    Every non-listed top-level item (setup, layers, nets, unlisted footprints, tracks, vias, zones and graphics)
+    must stay S-expression equal. Listed footprints may change only as requested by the table.
+    """
+    b_tree = sexp.parse(prior_text)
+    a_tree = sexp.parse(after_text)
+    if not b_tree or not a_tree or str(b_tree[0]) != "kicad_pcb" or str(a_tree[0]) != "kicad_pcb":
+        raise Refusal("place.unexpected_change", "The board is not a kicad_pcb tree.", VIOLATION)
+    by_ref = {r["ref"]: r for r in rows}
+
+    def split_board(tree: list):
+        non_listed = []
+        listed: dict[str, list] = {}
+        for node in tree[1:]:
+            if isinstance(node, list) and node and str(node[0]) == "footprint":
+                ref = prop(node, "Reference")
+                ref_s = str(ref) if ref is not None else None
+                if ref_s in by_ref:
+                    if ref_s in listed:
+                        raise Refusal("place.duplicate_ref", f"Duplicate footprint {ref_s} on the board.", INVOCATION)
+                    listed[ref_s] = node
+                    continue
+            non_listed.append(node)
+        return non_listed, listed
+
+    b_other, b_listed = split_board(b_tree)
+    a_other, a_listed = split_board(a_tree)
+    if json.dumps(b_other) != json.dumps(a_other):
+        raise Refusal("place.unexpected_change",
+                      "The placement result changed board setup, nets, routing or an unlisted footprint.", VIOLATION)
+    if set(b_listed) != set(by_ref) or set(a_listed) != set(by_ref):
+        raise Refusal("place.unexpected_change", "A listed footprint was added or removed during placement.", VIOLATION)
+    for ref, row in by_ref.items():
+        _verify_listed_footprint(b_listed[ref], a_listed[ref], row)
 
 
 def verify_place_diffs(before_snap: dict, after_snap: dict, rows: list[dict]) -> list[dict]:
@@ -1423,12 +1603,15 @@ def cmd_place(args) -> int:
         except IDN.Unparsed as err:
             raise Refusal("identity.unparsed", str(err), TOOL)
         raw_diffs = verify_place_diffs(before_snap, after_snap, rows)
+        verify_place_board(live.decode("utf-8"), new_bytes.decode("utf-8"), rows)
         if current_closure(project, "place") != closure:
             raise Refusal("pcb.source_changed", "A source changed during placement. Nothing is published.", VIOLATION)
         expect = {"differences": raw_diffs}
         expect_bytes = (json.dumps(expect, indent=2, sort_keys=True) + "\n").encode("utf-8")
         if not payload["changed"] and new_bytes == live:
-            write_bytes(project, "out/reports/place.expect.json", expect_bytes)
+            expect_path = PIO.confine(project, "out/reports/place.expect.json")
+            if not expect_path.exists():
+                write_bytes(project, "out/reports/place.expect.json", expect_bytes)
             print("place: unchanged (0 footprints moved)")
             return OK
         history = PIO.confine(project, f"out/history/boards/{sha(live)}.kicad_pcb")

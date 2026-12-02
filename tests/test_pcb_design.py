@@ -1215,12 +1215,39 @@ def test_place_moves_rotates_flips_and_preserves_parity() -> None:
     except pcb.Refusal as err:
         assert err.code == "place.unexpected_change" and err.status == 1
 
-    # Missing table file and duplicate table reference fail before container launch.
+    # Unit check: verify_place_board refuses board setup, pad shape/drill/layer and arbitrary pad-position edits.
+    tpl_pcb = (TEMPLATE / "kicad/board.kicad_pcb").read_text(encoding="utf-8")
+    r1_row = [{"ref": "R1", "x": 115.0, "y": 106.0, "rotation": 0.0, "side": "top"}]
+    pcb.verify_place_board(tpl_pcb, tpl_pcb, r1_row)
+    for label, mutated in (
+        ("setup", tpl_pcb.replace("(drillshape 0)", "(drillshape 1)", 1)),
+        ("pad_shape", tpl_pcb.replace('(pad "1" smd roundrect', '(pad "1" smd rect', 1)),
+        ("pad_pos", tpl_pcb.replace("(at -0.825 0)", "(at -0.999 0)", 1)),
+    ):
+        try:
+            pcb.verify_place_board(tpl_pcb, mutated, r1_row)
+            raise AssertionError(f"verify_place_board must refuse {label} mutation")
+        except pcb.Refusal as err:
+            assert err.code == "place.unexpected_change" and err.status == 1, (label, err.code, err.status)
+
+    # Missing table file, unhashable YAML key, huge int overflow and duplicate table reference fail before container launch.
     with tempfile.TemporaryDirectory(prefix="pcb-place-") as tmp:
         root = Path(tmp)
         project = fresh_project(root)
         miss_tbl = run_pcb(project, "place", "--table", str(root / "no-such.yaml"))
         assert miss_tbl.returncode == 2 and "cli.input_missing" in miss_tbl.stderr, miss_tbl.stderr
+
+        bad_key_tbl = root / "bad-key.yaml"
+        bad_key_tbl.write_text("- [a, b]: 1\n", encoding="utf-8")
+        bad_key_proc = run_pcb(project, "place", "--table", str(bad_key_tbl))
+        assert bad_key_proc.returncode == 2 and "place.table_invalid" in bad_key_proc.stderr, bad_key_proc.stderr
+        assert "Traceback" not in bad_key_proc.stderr
+
+        huge_int_tbl = root / "huge-int.yaml"
+        huge_int_tbl.write_text(f"- ref: R1\n  x: {'9' * 400}\n  y: 106\n  rotation: 0\n  side: top\n", encoding="utf-8")
+        huge_proc = run_pcb(project, "place", "--table", str(huge_int_tbl))
+        assert huge_proc.returncode == 2 and "place.table_invalid" in huge_proc.stderr, huge_proc.stderr
+        assert "Traceback" not in huge_proc.stderr
 
         dup_tbl = root / "dup.yaml"
         dup_tbl.write_text(yaml.safe_dump([
@@ -1272,10 +1299,19 @@ def test_place_moves_rotates_flips_and_preserves_parity() -> None:
         assert by_ref["R1"]["at"] == [116.5, 107.5, 90] and by_ref["R1"]["layer"] == "F.Cu", by_ref["R1"]
         assert by_ref["C1"]["at"] == [126, 119, 180] and by_ref["C1"]["layer"] == "B.Cu", by_ref["C1"]
 
-        # Second run with the same table changes zero bytes of the board.
+        # Second run with the same table changes zero bytes of the board and keeps place.expect.json intact.
+        expect_before_p2 = (project / "out/reports/place.expect.json").read_bytes()
         p2 = run_pcb(project, "place", "--table", str(table))
         assert p2.returncode == 0, p2.stdout + p2.stderr
         assert (project / "kicad/board.kicad_pcb").read_bytes() == after_first_bytes
+        assert (project / "out/reports/place.expect.json").read_bytes() == expect_before_p2
+
+        # Geometry changes from place are refused by interface --apply; manual review with updated board hash passes.
+        iface_apply = run_pcb(project, "interface", "--apply", "--expect", str(project / "out/reports/place.expect.json"))
+        assert iface_apply.returncode == 1 and "interface.geometry_changed" in iface_apply.stderr, iface_apply.stderr
+        change_interface(project, board_sha256=sha(project / "kicad/board.kicad_pcb"))
+        rev_proc = record_review_cli(project, "/board_sha256")
+        assert rev_proc.returncode == 0, rev_proc.stdout + rev_proc.stderr
 
         # DRC schematic parity stays clean (zero schematic_parity findings).
         run_pcb(project, "drc")
@@ -1384,6 +1420,74 @@ def test_place_moves_rotates_flips_and_preserves_parity() -> None:
         run_pcb(rep_proj, "drc")
         rep_drc_raw = json.loads((rep_proj / json.loads((rep_proj / "out/reports/drc.binding.json").read_text())["raw_file"]).read_text())
         assert rep_drc_raw.get("schematic_parity") == [], rep_drc_raw.get("schematic_parity")
+
+
+def test_place_verify_board_refuses_mutations():
+    """Whole-board verification rejects mutations to pad shape, layers, pad position, graphics and board setup."""
+    pcb = load_pcb_module()
+    base_text = (TEMPLATE / "kicad/board.kicad_pcb").read_text(encoding="utf-8")
+    tree = pcb.sexp.parse(base_text)
+    r1 = next(n for n in tree[1:] if isinstance(n, list) and n and str(n[0]) == "footprint"
+              and str(pcb.prop(n, "Reference")) == "R1")
+    at_node = pcb.sexp.child(r1, "at")
+    rx, ry = float(at_node[1]), float(at_node[2])
+    rang = float(at_node[3]) if len(at_node) > 3 else 0.0
+    row = [{"ref": "R1", "x": rx, "y": ry, "rotation": rang, "side": "top"}]
+
+    # Unchanged board passes.
+    pcb.verify_place_board(base_text, base_text, row)
+
+    def assert_refused(mutated_text: str, label: str):
+        try:
+            pcb.verify_place_board(base_text, mutated_text, row)
+        except pcb.Refusal as err:
+            assert err.code == "place.unexpected_change", f"{label}: {err.code}"
+            return
+        raise AssertionError(f"verify_place_board accepted mutation: {label}")
+
+    sys.path.insert(0, str(SKILL / "scripts"))
+    import sym_flatten
+
+    def with_r1_mutation(fn):
+        t = pcb.sexp.parse(base_text)
+        fp = next(n for n in t[1:] if isinstance(n, list) and n and str(n[0]) == "footprint"
+                  and str(pcb.prop(n, "Reference")) == "R1")
+        fn(t, fp)
+        return sym_flatten.format_sexp(t) + "\n"
+
+    # 1. Pad shape changed on listed footprint.
+    def mut_pad_shape(_t, fp):
+        pad = pcb.sexp.child(fp, "pad")
+        pad[3] = "circle"
+    assert_refused(with_r1_mutation(mut_pad_shape), "pad shape")
+
+    # 2. Pad copper layer changed on listed footprint.
+    def mut_pad_layer(_t, fp):
+        pad = pcb.sexp.child(fp, "pad")
+        layers = pcb.sexp.child(pad, "layers")
+        layers[1] = pcb.sexp.Quoted("B.Cu")
+    assert_refused(with_r1_mutation(mut_pad_layer), "pad copper layer")
+
+    # 3. Arbitrary pad offset on listed footprint.
+    def mut_pad_at(_t, fp):
+        pad = pcb.sexp.child(fp, "pad")
+        pat = pcb.sexp.child(pad, "at")
+        pat[1] = str(float(pat[1]) + 0.5)
+    assert_refused(with_r1_mutation(mut_pad_at), "pad position")
+
+    # 4. Footprint graphic layer changed on listed footprint.
+    def mut_fp_gfx(_t, fp):
+        gfx = next(c for c in fp[2:] if isinstance(c, list) and c and str(c[0]).startswith("fp_"))
+        lay = pcb.sexp.child(gfx, "layer")
+        lay[1] = pcb.sexp.Quoted("B.SilkS")
+    assert_refused(with_r1_mutation(mut_fp_gfx), "footprint graphic layer")
+
+    # 5. Board setup changed.
+    def mut_setup(t, _fp):
+        setup = pcb.sexp.child(t, "setup")
+        clr = pcb.sexp.child(setup, "pad_to_mask_clearance")
+        clr[1] = "0.2"
+    assert_refused(with_r1_mutation(mut_setup), "board setup")
 
 
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
