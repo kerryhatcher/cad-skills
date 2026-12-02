@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://github.com/kerryhatcher/cad-skills/actions/workflows/test.yml"><img src="https://github.com/kerryhatcher/cad-skills/actions/workflows/test.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/version-1.2.0-2563EB.svg" alt="Version 1.2.0">
+  <img src="https://img.shields.io/badge/version-1.2.1-2563EB.svg" alt="Version 1.2.1">
   <img src="https://img.shields.io/badge/skills-8-06B6D4.svg" alt="8 skills">
   <img src="https://img.shields.io/badge/docs-ASD--STE100-1E3A5F.svg" alt="Documentation in ASD-STE100 Simplified Technical English">
 </p>
