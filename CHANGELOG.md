@@ -17,7 +17,7 @@ The version is the version of the `cad-skills` plugin.
 ### Fixed
 
 - `pcb-design` 1.1.1: Report `cli.input_missing` with exit 2 and no traceback when project records are absent.
-- `cad-skills` plugin: Use `CLAUDE_PLUGIN_ROOT` or `pwd -L` in `session-start.sh` so that the reported path matches the logical plugin path.
+- `cad-skills` plugin: Use `CLAUDE_PLUGIN_ROOT` or `pwd -L` in `session-start.sh`. The hook reports the logical plugin path.
 
 ## [1.2.0] - 2026-12-02
 

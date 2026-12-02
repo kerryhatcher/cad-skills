@@ -375,30 +375,30 @@ VERSION_COMMANDS = {
 }
 
 INVENTORY_EXECUTABLES = ("kicad-cli", "ngspice", "uv", "/usr/bin/python3", "pdftoppm", "pdftotext")
+INVENTORY_IMPORTS = ("numpy", "pcbnew")
 INVENTORY_PROBE = (
     "import importlib.metadata, importlib.util, json, os, shutil; "
     f"execs = [e for e in {list(INVENTORY_EXECUTABLES)!r} if shutil.which(e)]; "
-    "dists = {d.metadata['Name'] for d in importlib.metadata.distributions() if d.metadata.get('Name')}; "
-    "mods = set(dists); "
-    "mods.add('pcbnew') if importlib.util.find_spec('pcbnew') is not None else None; "
-    "lower = {m.lower() for m in mods}; "
+    f"imports = [m for m in {list(INVENTORY_IMPORTS)!r} if importlib.util.find_spec(m) is not None]; "
+    "dists = sorted({d.metadata['Name'] for d in importlib.metadata.distributions() if d.metadata.get('Name')}, key=str.lower); "
+    "lower = {m.lower() for m in dists}; "
     "absent = []; "
     "absent.append('java') if shutil.which('java') is None else None; "
     "absent.append('freerouting') if shutil.which('freerouting') is None else None; "
     "absent.append('kicad-skip') if 'kicad-skip' not in lower and importlib.util.find_spec('skip') is None else None; "
     "absent.append('skidl') if 'skidl' not in lower and importlib.util.find_spec('skidl') is None else None; "
     "absent.append('stock-3d-models') if not (os.path.isdir('/usr/share/kicad/3dmodels') and os.listdir('/usr/share/kicad/3dmodels')) else None; "
-    "print(json.dumps({'executables': execs, 'python_modules': sorted(mods, key=str.lower), 'absent': absent}))"
+    "print(json.dumps({'executables': execs, 'python_imports': imports, 'python_distributions': dists, 'absent': absent}))"
 )
 
 
 def measure_inventory(image: str | None) -> dict | None:
-    """Measure the executables, Python modules and absent items of the runtime."""
+    """Measure the executables, Python imports, Python distributions and absent items of the runtime."""
     with tempfile.TemporaryDirectory(prefix="pcb-inv-") as tmp:
         try:
             proc = subprocess.run(container_argv(image, Path(tmp), ["/usr/bin/python3", "-c", INVENTORY_PROBE]),
                                   capture_output=True, text=True, timeout=300)
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             return None
     if proc.returncode != 0:
         return None
@@ -423,7 +423,7 @@ def measure_tools(image: str | None, tools: tuple | None = None) -> dict:
             try:
                 proc = subprocess.run(container_argv(image, Path(tmp), VERSION_COMMANDS[name]),
                                       capture_output=True, text=True, timeout=300)
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 out[name] = {"exit": 127, "version": None}
                 continue
             text = proc.stdout.strip().splitlines()

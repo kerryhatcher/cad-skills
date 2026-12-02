@@ -38,9 +38,16 @@ The image includes these executables for the agent:
 - `pdftoppm`
 - `pdftotext`
 
-### Python modules
+### Python imports
 
-The `/usr/bin/python3` environment lets the agent import `pcbnew`, `numpy` and the other packages below (measured with `importlib.metadata` and `pcbnew`):
+Measured importable modules of `/usr/bin/python3`:
+
+- `numpy`
+- `pcbnew`
+
+### Python distributions
+
+Installed packages of `/usr/bin/python3` (measured with `importlib.metadata`). A distribution name can differ from its import name (for example, `PyYAML` imports as `yaml`):
 
 ```text
 autocommand
@@ -84,7 +91,6 @@ mistune
 more-itertools
 numpy
 packaging
-pcbnew
 pillow
 pip
 pluggy

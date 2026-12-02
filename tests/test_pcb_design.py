@@ -836,9 +836,31 @@ def test_session_start_hook_reports_logical_plugin_path() -> None:
             assert help_proc.returncode == 0, (label, help_proc.stderr)
 
 
+        # A tab in CLAUDE_PLUGIN_ROOT still produces JSON.
+        tab_dir = Path(tmp) / "linked\tplugin"
+        tab_dir.symlink_to(hook_real, target_is_directory=True)
+        tab_proc = subprocess.run(["bash", str(hook_real / "hooks/session-start.sh")], capture_output=True, text=True,
+                                  env={**base_env, "CLAUDE_PLUGIN_ROOT": str(tab_dir)})
+        assert tab_proc.returncode == 0, tab_proc.stderr
+        tab_ctx = json.loads(tab_proc.stdout)["hookSpecificOutput"]["additionalContext"]
+        assert str(tab_dir) in tab_ctx, tab_ctx
+
+
 def test_runtime_inventory_matches_env_json() -> None:
     """The measured inventory in env --json matches the lists in references/runtime.md."""
     pcb = load_pcb_module()
+    # A timeout in measure_inventory returns None and raises no traceback.
+    real_run = pcb.subprocess.run
+
+    def timeout_run(argv, *a, **kw):
+        raise subprocess.TimeoutExpired(argv, 300)
+
+    pcb.subprocess.run = timeout_run
+    try:
+        assert pcb.measure_inventory("localhost/cad-skills-pcb:b6") is None
+    finally:
+        pcb.subprocess.run = real_run
+
     if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
         print("  skip test_runtime_inventory_matches_env_json (image absent)")
         return
@@ -857,12 +879,14 @@ def test_runtime_inventory_matches_env_json() -> None:
         return rest[:end.start()] if end else rest
 
     doc_execs = re.findall(r"(?m)^- `([^`]+)`", section("Executables"))
-    mod_block = re.search(r"```text\n(.*?)\n```", section("Python modules"), re.S)
-    assert mod_block is not None
-    doc_mods = [line.strip() for line in mod_block.group(1).splitlines() if line.strip()]
+    doc_imports = re.findall(r"(?m)^- `([^`]+)`", section("Python imports"))
+    dist_block = re.search(r"```text\n(.*?)\n```", section("Python distributions"), re.S)
+    assert dist_block is not None
+    doc_dists = [line.strip() for line in dist_block.group(1).splitlines() if line.strip()]
     doc_absent = re.findall(r"(?m)^- `([^`]+)`", section("Absent items"))
     assert inv["executables"] == doc_execs, (inv["executables"], doc_execs)
-    assert inv["python_modules"] == doc_mods, (inv["python_modules"], doc_mods)
+    assert inv["python_imports"] == doc_imports, (inv["python_imports"], doc_imports)
+    assert inv["python_distributions"] == doc_dists, (inv["python_distributions"], doc_dists)
     assert inv["absent"] == doc_absent, (inv["absent"], doc_absent)
 
 
