@@ -31,7 +31,7 @@ Do the decisions in this order. Each change to the board stales the results that
 - `evidence_sha256` is the hash of the supplier page. The retrieval and the source review belong to `pcb-fab-package` (`fetch_sources.py` and `fab.py review-source`).
 - The JLCPCB and PCBWay profiles contain values only. Fabrication checks for these suppliers stop with exit 2.
 - Do not calculate `evidence_sha256` from text that you wrote. If no captured page exists, keep `example-two-layer` and report that the supplier is not qualified.
-- To apply the rules of the supplier in KiCad, copy the matching `.kicad_dru` file from the `supplier/rules/` folder of `pcb-fab-package` into `${PROJECT}/kicad/`. `closure_paths()` already includes `kicad/*.kicad_dru`.
+- To apply the rules of the supplier in KiCad, copy the matching `.kicad_dru` file from the `supplier/rules/` folder of `pcb-fab-package` to `${PROJECT}/kicad/board.kicad_dru`. KiCad reads the rules file that has the same base name as `board.kicad_pro`. `closure_paths()` already includes `kicad/*.kicad_dru`.
 
 ## Read a dimension drawing
 
@@ -53,7 +53,7 @@ Do the decisions in this order. Each change to the board stales the results that
    Read the crop with the image reader of the agent.
 5. Write each dimension in a table with its source (vector or image). Write "unknown" for a dimension that you cannot read. Do not estimate.
 6. Do the arithmetic checks. Compare the pitch total with the overall dimension. Compare the hole positions with the body outline.
-7. After you make the footprint, export it with `kicad-cli fp export svg` and compare it with the crop. Look for a mirrored pattern.
+7. After you make the footprint, export it with `kicad-cli fp export svg`. Compare the export with the crop. Examine the pattern for a mirror image.
 8. Record the table in `${PROJECT}/components/` with the part record.
 
 ## A part that is not in the stock libraries

@@ -947,14 +947,27 @@ def test_init_creates_valid_records_and_protects_existing() -> None:
         assert "kicad/board.kicad_pro" in bad_names.stderr
         assert (wrong / "kicad/hid.kicad_pro").is_file() and not (wrong / "kicad/board.kicad_pro").exists()
 
-        # Copy only kicad/ to match an uninitialized board project.
+        # A directory named board.kicad_pro is refused even with --dry-run.
+        dir_pro = root / "dir-pro"
+        (dir_pro / "kicad/board.kicad_pro").mkdir(parents=True)
+        (dir_pro / "kicad/board.kicad_sch").write_text("(kicad_sch)\n")
+        (dir_pro / "kicad/board.kicad_pcb").write_text("(kicad_pcb)\n")
+        bad_dir = run_pcb(dir_pro, "init", "--supplier-profile", str(oshpark), "--dry-run")
+        assert bad_dir.returncode == 2 and "init.kicad_missing" in bad_dir.stderr, bad_dir.stderr
+
+        # Copy kicad/ and add a project-local library and rules file (HID-like layout with no simulations/).
         project = root / "hid-layout"
         shutil.copytree(TEMPLATE / "kicad", project / "kicad")
+        local_fp = project / "kicad/local.pretty"
+        local_fp.mkdir()
+        (local_fp / "pad.kicad_mod").write_text('(footprint "pad")\n', encoding="utf-8")
+        shutil.copyfile(ROOT / "skills/pcb-fab-package/supplier/rules/oshpark-two-layer.kicad_dru",
+                        project / "kicad/board.kicad_dru")
         before_kicad = {p.relative_to(project).as_posix(): sha(p) for p in sorted((project / "kicad").rglob("*")) if p.is_file()}
 
-        # env reports the init recovery command when records are absent.
+        # env reports the init recovery command with --supplier-profile when records are absent.
         env_missing = run_pcb(project, "env")
-        assert env_missing.returncode == 2 and "pcb.py init --project" in env_missing.stderr, env_missing.stderr
+        assert env_missing.returncode == 2 and "--supplier-profile FILE" in env_missing.stderr, env_missing.stderr
 
         # --dry-run prints the target files and writes nothing.
         dry = run_pcb(project, "init", "--supplier-profile", str(oshpark), "--dry-run")
@@ -1025,6 +1038,52 @@ def test_part_lifecycle_warning_does_not_block_readiness() -> None:
             proc = run_pcb(project, "check", "--for", "ready")
             assert proc.returncode == 0, (state, proc.stdout + proc.stderr)
             assert "part.lifecycle_warning" in proc.stderr and state in proc.stderr, (state, proc.stderr)
+
+
+def test_init_arc_extents_and_post_replace_rollback() -> None:
+    """inspect_board_sexp measures true arc extrema and cmd_init rolls back files on PostReplaceError."""
+    pcb = load_pcb_module()
+    # Semicircle arc centered at (10, 10) with radius 10 from (0, 10) through (10, 20) to (20, 10),
+    # plus a rotated arc whose mid point is not at the x-maximum: center (0,0), r=10, start (0,-10), mid (7.071068,7.071068), end (0,10).
+    arc_board = """(kicad_pcb
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (gr_line (start 0 -10) (end 0 10) (layer "Edge.Cuts"))
+      (gr_arc (start 0 -10) (mid 7.071068 7.071068) (end 0 10) (layer "Edge.Cuts"))
+    )"""
+    info = pcb.inspect_board_sexp(arc_board)
+    assert abs(info["width_mm"] - 10.0) < 0.01, info
+    assert abs(info["height_mm"] - 20.0) < 0.01, info
+
+    # Simulate PostReplaceError after writing the first file in cmd_init: rollback removes the file.
+    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+        return
+    oshpark = ROOT / "skills/pcb-fab-package/supplier/profiles/oshpark-two-layer.yaml"
+    with tempfile.TemporaryDirectory(prefix="pcb-init-rollback-") as tmp:
+        project = Path(tmp) / "p"
+        shutil.copytree(TEMPLATE / "kicad", project / "kicad")
+        real_write = pcb.write_bytes
+        calls = 0
+
+        def fail_after_write(proj, rel, data):
+            nonlocal calls
+            calls += 1
+            real_write(proj, rel, data)
+            if calls == 1:
+                raise pcb.PIO.PostReplaceError("simulated sync failure")
+
+        pcb.write_bytes = fail_after_write
+        try:
+            import argparse
+            ns = argparse.Namespace(project=str(project), supplier_profile=str(oshpark), image=None, dry_run=False)
+            try:
+                pcb.cmd_init(ns)
+                raise AssertionError("cmd_init must propagate PostReplaceError")
+            except pcb.PIO.PostReplaceError:
+                pass
+            assert not (project / "board.yaml").exists(), "rolled-back file must not remain on disk"
+        finally:
+            pcb.write_bytes = real_write
 
 
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]

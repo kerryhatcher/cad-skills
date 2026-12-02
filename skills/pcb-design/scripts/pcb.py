@@ -604,7 +604,8 @@ def cmd_env(args) -> int:
             report["status"] = "records_missing"
             report["missing"] = str(lock_path)
             say("cli.input_missing",
-                f"{lock_path}: The file toolchain.lock.json is not present. Run `pcb.py init --project {args.project}`.")
+                f"{lock_path}: The file toolchain.lock.json is not present. "
+                f"Run `pcb.py init --project {args.project} --supplier-profile FILE`.")
             return emit(report, args.json, INVOCATION)
         lock = load_record(project, "toolchain.lock.json")
         route = select_runtime(lock, args.runtime)
@@ -689,6 +690,34 @@ def inspect_board_sexp(board_text: str) -> dict:
             except (TypeError, ValueError):
                 pass
 
+    def add_arc_extents(p1: tuple[float, float], p2: tuple[float, float], p3: tuple[float, float]) -> None:
+        """Include the exact cardinal extrema of a three-point circular arc."""
+        x1, y1 = p1
+        x2, y2 = p2
+        x3, y3 = p3
+        xs.extend([x1, x2, x3])
+        ys.extend([y1, y2, y3])
+        d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+        if abs(d) < 1e-12:
+            return
+        ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / d
+        uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / d
+        r = math.hypot(x1 - ux, y1 - uy)
+        tau = 2.0 * math.pi
+        a1 = math.atan2(y1 - uy, x1 - ux) % tau
+        a2 = math.atan2(y2 - uy, x2 - ux) % tau
+        a3 = math.atan2(y3 - uy, x3 - ux) % tau
+        ccw_end = (a3 - a1) % tau
+        ccw_mid = (a2 - a1) % tau
+        ccw = ccw_mid <= ccw_end
+        for angle, ex, ey in ((0.0, ux + r, uy), (math.pi / 2.0, ux, uy + r),
+                              (math.pi, ux - r, uy), (3.0 * math.pi / 2.0, ux, uy - r)):
+            da = (angle - a1) % tau
+            on_arc = (da <= ccw_end) if ccw else (da >= ccw_end)
+            if on_arc:
+                xs.append(ex)
+                ys.append(ey)
+
     for node in tree[1:]:
         if not isinstance(node, list) or not node:
             continue
@@ -728,6 +757,17 @@ def inspect_board_sexp(board_text: str) -> dict:
                     r = math.hypot(ex - cx, ey - cy)
                     xs.extend([cx - r, cx + r])
                     ys.extend([cy - r, cy + r])
+            elif tag == "gr_arc":
+                s_node, m_node, e_node = child_named(node, "start"), child_named(node, "mid"), child_named(node, "end")
+                if s_node and m_node and e_node and len(s_node) >= 3 and len(m_node) >= 3 and len(e_node) >= 3:
+                    add_arc_extents((float(s_node[1]), float(s_node[2])),
+                                    (float(m_node[1]), float(m_node[2])),
+                                    (float(e_node[1]), float(e_node[2])))
+                else:
+                    for pt_tag in ("start", "mid", "end"):
+                        pt = child_named(node, pt_tag)
+                        if pt is not None:
+                            add_point(pt)
             else:
                 for pt_tag in ("start", "end", "mid"):
                     pt = child_named(node, pt_tag)
@@ -787,12 +827,12 @@ def cmd_init(args) -> int:
         raise Refusal("init.kicad_missing",
                       f"The directory {kicad_dir} does not exist. Necessary files are {PROJECT_FILE}, {ROOT_SCH} and {BOARD}.",
                       INVOCATION)
-    pro_files = sorted(kicad_dir.glob("*.kicad_pro"))
+    pro_files = [p for p in sorted(kicad_dir.glob("*.kicad_pro")) if p.is_file()]
     if len(pro_files) != 1:
         raise Refusal("init.kicad_missing",
                       f"kicad/ must contain one .kicad_pro file ({PROJECT_FILE}); found {len(pro_files)}.",
                       INVOCATION)
-    if pro_files[0].name != "board.kicad_pro":
+    if pro_files[0].name != "board.kicad_pro" or not PIO.confine(project, PROJECT_FILE).is_file():
         raise Refusal("init.kicad_names",
                       f"Found kicad/{pro_files[0].name}. Necessary names are {PROJECT_FILE}, {ROOT_SCH} and {BOARD}. "
                       "Rename the KiCad files first.", INVOCATION)
@@ -973,12 +1013,13 @@ def cmd_init(args) -> int:
         written: list[Path] = []
         try:
             for rel, data in payloads.items():
+                target = PIO.confine(project, rel)
+                written.append(target)
                 write_bytes(project, rel, data)
-                written.append(PIO.confine(project, rel))
             v_code, v_report = VAL.build_report([], SCHEMAS, project, None)
             if v_code != 0:
                 for path in written:
-                    if path.is_file():
+                    if os.path.lexists(path):
                         path.unlink()
                 for d in new_dirs:
                     folder = project / d
@@ -989,7 +1030,7 @@ def cmd_init(args) -> int:
                 return v_code
         except Exception:
             for path in written:
-                if path.is_file():
+                if os.path.lexists(path):
                     path.unlink()
             for d in new_dirs:
                 folder = project / d
