@@ -6,9 +6,18 @@ The agent places and routes the parts in KiCad. The CLI checks the result. The C
 
 1. Place each footprint at its measured position. Record the position in the expected-difference file when it is a planned change.
 2. Route the copper with the traces and vias of the design. Keep through-board vias only.
-3. Refill the zones with `drc --refill-zones`. The command saves the board after a whole-board comparison. Only the zone-fill cache may change.
-4. Run `drc` with schematic parity. A parity finding is never waived by a KiCad UI exclusion alone.
-5. Record the interface with `interface --record-review` after the outline or the holes change.
+
+   CAUTION: Do not fill zones with `pcbnew.ZONE_FILLER`. A board that `pcbnew` loads does not use the rules of the project. The fill can put copper too near to holes and to the board edge.
+
+3. Refill the zones with `pcb.py drc --refill-zones`. This command is the only supported zone refill. It saves the board after a whole-board comparison so that only the zone-fill cache changes.
+4. For a project without records, run the direct command on a copy of the board with the `.kicad_pro` and `.kicad_dru` files adjacent:
+
+   ```bash
+   kicad-cli pcb drc --refill-zones --save-board --schematic-parity --exit-code-violations board.kicad_pcb
+   ```
+
+5. Run `drc` with schematic parity. A parity finding is never waived by a KiCad UI exclusion alone.
+6. Record the interface with `interface --record-review` after the outline or the holes change.
 
 ## Limits
 

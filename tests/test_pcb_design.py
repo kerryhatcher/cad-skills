@@ -866,6 +866,35 @@ def test_runtime_inventory_matches_env_json() -> None:
     assert inv["absent"] == doc_absent, (inv["absent"], doc_absent)
 
 
+def test_drc_refill_clears_hole_and_edge_clearance() -> None:
+    """drc --refill-zones repairs a zone that covers an NPTH hole and touches the board edge."""
+    pcb = load_pcb_module()
+    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+        print("  skip test_drc_refill_clears_hole_and_edge_clearance (image absent)")
+        return
+    with tempfile.TemporaryDirectory(prefix="pcb-zone-") as tmp:
+        project = fresh_project(Path(tmp))
+        board_path = project / "kicad/board.kicad_pcb"
+        text = board_path.read_text(encoding="utf-8")
+        # Expand the zone outline to touch the board edge and replace its fill with a rectangle over the NPTH holes.
+        bad_poly = "(xy 100 100) (xy 140 100) (xy 140 125) (xy 100 125)"
+        text = text.replace("(xy 101 101) (xy 139 101) (xy 139 124) (xy 101 124)", bad_poly, 1)
+        start = text.index("(filled_polygon")
+        end = text.index("\n\t)\n\t(embedded_fonts", start)
+        bad_fill = f'(filled_polygon\n\t\t\t(layer "B.Cu")\n\t\t\t(pts\n\t\t\t\t{bad_poly}\n\t\t\t)\n\t\t)'
+        board_path.write_text(text[:start] + bad_fill + text[end:], encoding="utf-8")
+        before = run_pcb(project, "drc")
+        assert before.returncode == 1, before.stdout + before.stderr
+        before_rules = {f["rule"] for f in result_of(project, "drc")["unwaived"]}
+        assert "hole_clearance" in before_rules, before_rules
+        assert "copper_edge_clearance" in before_rules, before_rules
+        after = run_pcb(project, "drc", "--refill-zones")
+        assert after.returncode == 0, after.stdout + after.stderr
+        after_rules = {f["rule"] for f in result_of(project, "drc")["findings"]}
+        assert "hole_clearance" not in after_rules, after_rules
+        assert "copper_edge_clearance" not in after_rules, after_rules
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 
