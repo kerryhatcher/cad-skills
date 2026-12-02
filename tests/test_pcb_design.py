@@ -764,6 +764,48 @@ def test_gitignore_exception_is_template_history_only() -> None:
         assert ignored(path) == 0, f"{path} must stay ignored"
 
 
+def test_commands_without_records_report_finding_without_traceback() -> None:
+    """Each command on an empty directory or a kicad-only directory reports a finding code and no traceback."""
+    finding_re = re.compile(r"(?m)^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*:")
+    commands = [
+        ("env",),
+        ("env", "--json"),
+        ("check",),
+        ("erc",),
+        ("drc",),
+        ("sim",),
+        ("settings",),
+        ("export",),
+        ("interface",),
+        ("update", "--adapter", "manual"),
+        ("update", "--adapter", "gui"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="pcb-design-") as tmp:
+        root = Path(tmp)
+        empty = root / "empty"
+        empty.mkdir()
+        kicad_only = root / "kicad_only"
+        (kicad_only / "kicad").mkdir(parents=True)
+        kicad_with_board = root / "kicad_with_board"
+        shutil.copytree(TEMPLATE / "kicad", kicad_with_board / "kicad")
+        for label, project in (("empty", empty), ("kicad_only", kicad_only), ("kicad_with_board", kicad_with_board)):
+            check_exit = run_pcb(project, "check").returncode
+            env_json = run_pcb(project, "env", "--json")
+            assert env_json.returncode == check_exit == 2, (label, env_json.returncode, check_exit)
+            assert "cli.input_missing" in env_json.stderr and "toolchain.lock.json" in env_json.stderr, env_json.stderr
+            report = json.loads(env_json.stdout)
+            assert report["status"] == "records_missing", report
+            for argv in commands:
+                proc = run_pcb(project, *argv)
+                combined = proc.stdout + proc.stderr
+                assert "Traceback" not in combined, (label, argv, combined)
+                if label == "kicad_with_board" and argv == ("settings",):
+                    assert proc.returncode == 0, (label, argv, combined)
+                    continue
+                assert proc.returncode != 0, (label, argv, combined)
+                assert finding_re.search(proc.stderr) is not None, (label, argv, proc.stderr)
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 

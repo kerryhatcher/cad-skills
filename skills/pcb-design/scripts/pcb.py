@@ -105,7 +105,7 @@ def sheet_paths(project: Path, root_rel: str) -> list[str]:
             continue
         seen.add(rel)
         found.append(rel)
-        path = PIO.confine(project, rel, must_exist=True)
+        path = require_file(project, rel)
         text = path.read_text(encoding="utf-8", errors="replace")
         for target in SHEET_RE.findall(text):
             sub = str((Path(rel).parent / target).as_posix())
@@ -193,9 +193,22 @@ def current_closure(project: Path, op: str) -> dict[str, str]:
 # --------------------------------------------------------------------------- records
 
 
+def require_file(project: Path, rel: str) -> Path:
+    """Confine a project path. Refuse with cli.input_missing if the file is not present."""
+    try:
+        return PIO.confine(project, rel, must_exist=True)
+    except FileNotFoundError:
+        path = PIO.confine(project, rel)
+        raise Refusal("cli.input_missing", f"{path}: The file {rel} is not present.", INVOCATION)
+
+
 def load_record(project: Path, rel: str) -> dict:
-    path = PIO.confine(project, rel, must_exist=True)
-    return VAL.load_record(path)
+    path = require_file(project, rel)
+    try:
+        return VAL.load_record(path)
+    except VAL.RecordError as err:
+        first = err.findings[0]
+        raise Refusal(first["code"], f"{first['file']}: {first['message']}", VIOLATION)
 
 
 def board_revision(project: Path) -> str:
@@ -531,8 +544,17 @@ def project_arg(path: str) -> Path:
 def cmd_env(args) -> int:
     report = {"podman": shutil.which("podman") is not None, "image": None, "image_id": None, "tools": None,
               "lock": None}
+    lock = None
     if args.project:
-        route = select_runtime(load_record(project_arg(args.project), "toolchain.lock.json"), args.runtime)
+        project = project_arg(args.project)
+        lock_path = PIO.confine(project, "toolchain.lock.json")
+        if not lock_path.is_file():
+            report["status"] = "records_missing"
+            report["missing"] = str(lock_path)
+            say("cli.input_missing", f"{lock_path}: The file toolchain.lock.json is not present.")
+            return emit(report, args.json, INVOCATION)
+        lock = load_record(project, "toolchain.lock.json")
+        route = select_runtime(lock, args.runtime)
     else:
         route = "native" if args.runtime == "native" else "container"
     if route == "native":
@@ -541,9 +563,7 @@ def cmd_env(args) -> int:
                        "tools": measure_tools(None)})
         return emit(report, args.json, OK)
     image = args.image or DEFAULT_IMAGE
-    if args.project:
-        project = project_arg(args.project)
-        lock = load_record(project, "toolchain.lock.json")
+    if lock is not None:
         report["lock"] = {"image": lock["container"]["image"], "digest": lock["container"]["digest"]}
         image = args.image or lock["container"]["image"]
     report["image"] = image
@@ -554,7 +574,7 @@ def cmd_env(args) -> int:
         return emit(report, args.json, INVOCATION)
     report["tools"] = measure_tools(image)
     report["status"] = "measured"
-    if args.project and report["lock"]:
+    if lock is not None and report["lock"]:
         matches = report["lock"]["digest"].split(":")[-1] == report["image_id"].split(":")[-1]
         report["lock_matches_image"] = matches
         if not matches:
@@ -810,7 +830,7 @@ def cmd_sim(args) -> int:
 
 def cmd_settings(args) -> int:
     project = project_arg(args.project)
-    text = PIO.confine(project, BOARD, must_exist=True).read_text(encoding="utf-8")
+    text = require_file(project, BOARD).read_text(encoding="utf-8")
     _, plot = canonical_board(text, drop_fill=False, plot=True)
     problems = []
     for key, want in PLOT_CONTRACT.items():
@@ -933,7 +953,7 @@ def cmd_update_gui(args, project: Path) -> int:
         if not args.expect:
             raise Refusal("update.expectation_missing", "The gui adapter needs --expect FILE, the predeclared identity "
                           "expectation. Write it before the update.", INVOCATION)
-        expect_bytes = PIO.confine(project, args.expect, must_exist=True).read_bytes()
+        expect_bytes = require_file(project, args.expect).read_bytes()
         expect = json.loads(expect_bytes)
         requested = {"relink": args.relink, "replace": args.replace, "delete": args.delete}
         stage, closure = stage_snapshot(project, "update")
@@ -973,7 +993,7 @@ def cmd_update_gui(args, project: Path) -> int:
             measured = summary["options_measured"][name]["after"]
             if measured != (want == "on"):
                 raise Refusal("update.option_mismatch", f"The {name} option is {measured}, requested {want}.", TOOL)
-        prior_bytes = PIO.confine(project, BOARD, must_exist=True).read_bytes()
+        prior_bytes = require_file(project, BOARD).read_bytes()
         new_bytes = (stage / BOARD).read_bytes()
         try:
             ident = IDN.compare(IDN.snapshot_text(prior_bytes.decode("utf-8")),
@@ -1022,7 +1042,8 @@ def cmd_update(args) -> int:
     if args.adapter == "gui":
         return cmd_update_gui(args, project)
     with PIO.project_lock(project, "update"):
-        live = PIO.confine(project, BOARD, must_exist=True).read_bytes()
+        live = require_file(project, BOARD).read_bytes()
+        closure = current_closure(project, "drc")
         history = PIO.confine(project, f"out/history/boards/{sha(live)}.kicad_pcb")
         history.parent.mkdir(parents=True, exist_ok=True)
         if not history.exists():
@@ -1031,7 +1052,7 @@ def cmd_update(args) -> int:
         handoff = {"record": "pcb-design/handoff", "version": "1", "adapter": "manual",
                    "board_sha256": sha(live), "preserved_board": history.relative_to(project).as_posix(),
                    "pending": "Save the board in KiCad, then run drc (parity) and the identity comparison.",
-                   "closure": current_closure(project, "drc")}
+                   "closure": closure}
         write_json(project, "out/handoff/manual.json", handoff)
     say("update.manual_required", "Save the board in KiCad. Then run drc. The handoff is out/handoff/manual.json.")
     return INVOCATION
@@ -1479,9 +1500,9 @@ def automatic_problems(project: Path, data, live_sha: str, iface_bytes: bytes) -
 def cmd_interface(args) -> int:
     project = project_arg(args.project)
     with PIO.project_lock(project, "interface"):
-        live = PIO.confine(project, BOARD, must_exist=True).read_bytes()
+        live = require_file(project, BOARD).read_bytes()
         live_sha = sha(live)
-        iface_bytes = PIO.confine(project, INTERFACE, must_exist=True).read_bytes()
+        iface_bytes = require_file(project, INTERFACE).read_bytes()
         try:
             iface = strict_json(iface_bytes.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as err:
@@ -1499,7 +1520,7 @@ def cmd_interface(args) -> int:
         prior_path = PIO.confine(project, f"out/history/boards/{prior_sha}.kicad_pcb")
         if not prior_path.is_file() or sha(prior_path.read_bytes()) != prior_sha:
             raise Refusal("interface.prior_missing", "The prior board is missing or does not match its name.", VIOLATION)
-        expect_path = PIO.confine(project, args.expect, must_exist=True)
+        expect_path = require_file(project, args.expect)
         expect_bytes = expect_path.read_bytes()
         try:
             changes = read_changes(project)
@@ -1704,6 +1725,9 @@ def main(argv=None) -> int:
         return err.status
     except PIO.LockHeld as err:
         say("lock.held", f"The project lock is held: {err}")
+        return VIOLATION
+    except PIO.LockMalformed as err:
+        say("lock.malformed", str(err))
         return VIOLATION
     except PIO.PostReplaceError as err:
         say("publish.post_replace", str(err))
