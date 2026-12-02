@@ -1520,20 +1520,30 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
 
         if abs(amx - bmx) <= 1e-3 and abs(amy - bmy) <= 1e-3:
             return
-        # Check that a_mid lies on the same circular arc through (bs, bm, be).
-        d = 2.0 * (bsx * (bmy - bey) + bmx * (bey - bsy) + bex * (bsy - bmy))
-        if abs(d) < 1e-9:
+
+        def arc_circle(p1x: float, p1y: float, p2x: float, p2y: float, p3x: float, p3y: float):
+            det = 2.0 * (p1x * (p2y - p3y) + p2x * (p3y - p1y) + p3x * (p1y - p2y))
+            if abs(det) < 1e-9:
+                return None
+            p1s = p1x * p1x + p1y * p1y
+            p2s = p2x * p2x + p2y * p2y
+            p3s = p3x * p3x + p3y * p3y
+            cx = (p1s * (p2y - p3y) + p2s * (p3y - p1y) + p3s * (p1y - p2y)) / det
+            cy = (p1s * (p3x - p2x) + p2s * (p1x - p3x) + p3s * (p2x - p1x)) / det
+            return cx, cy, math.hypot(p1x - cx, p1y - cy)
+
+        c_before = arc_circle(bsx, bsy, bmx, bmy, bex, bey)
+        c_after = arc_circle(asx, asy, amx, amy, aex, aey)
+        if c_before is None or c_after is None:
             raise Refusal("place.unexpected_change", f"Footprint {ref} fp_arc midpoint changed.", VIOLATION)
-        bs2, bm2, be2 = bsx * bsx + bsy * bsy, bmx * bmx + bmy * bmy, bex * bex + bey * bey
-        cx = (bs2 * (bmy - bey) + bm2 * (bey - bsy) + be2 * (bsy - bmy)) / d
-        cy = (bs2 * (bex - bmx) + bm2 * (bsx - bex) + be2 * (bmx - bsx)) / d
-        r = math.hypot(bsx - cx, bsy - cy)
-        r_after = math.hypot(amx - cx, amy - cy)
+        bcx, bcy, br = c_before
+        acx, acy, ar = c_after
         cross_b = (bex - bsx) * (bmy - bsy) - (bey - bsy) * (bmx - bsx)
         cross_a = (bex - bsx) * (amy - bsy) - (bey - bsy) * (amx - bsx)
-        if abs(r_after - r) > 1e-3 or (cross_b * cross_a) <= 0.0:
+        if (abs(acx - bcx) > 1e-3 or abs(acy - bcy) > 1e-3 or abs(ar - br) > 1e-3
+                or (cross_b * cross_a) <= 0.0):
             raise Refusal("place.unexpected_change",
-                          f"Footprint {ref} fp_arc midpoint moved off the reflected arc to {[amx, amy]}.", VIOLATION)
+                          f"Footprint {ref} fp_arc geometry changed (mid {[amx, amy]}).", VIOLATION)
 
     def _compare_item(b_node: list, a_node: list, is_flipped: bool, kind: str) -> None:
         if str(b_node[0]) != str(a_node[0]):
@@ -1601,13 +1611,23 @@ def _verify_listed_footprint(before_fp: list, after_fp: list, row: dict) -> None
     def _pair_by_uuid(before_items: list[list], after_items: list[list], group_name: str) -> list[tuple[list, list]]:
         if len(before_items) != len(after_items):
             raise Refusal("place.unexpected_change", f"Footprint {ref} {group_name} count changed.", VIOLATION)
-        b_uids = [str(u[1]) if (u := sexp.child(n, "uuid")) and len(u) >= 2 else None for n in before_items]
-        a_uids = [str(u[1]) if (u := sexp.child(n, "uuid")) and len(u) >= 2 else None for n in after_items]
-        if all(b_uids) and all(a_uids) and len(set(b_uids)) == len(b_uids) and len(set(a_uids)) == len(a_uids):
-            if set(b_uids) != set(a_uids):
-                raise Refusal("place.unexpected_change", f"Footprint {ref} {group_name} UUID set changed.", VIOLATION)
-            a_map = dict(zip(a_uids, after_items))
-            return [(bn, a_map[uid]) for uid, bn in zip(b_uids, before_items)]
+
+        def item_key(n: list):
+            u = sexp.child(n, "uuid")
+            if u and len(u) >= 2:
+                return ("uuid", str(u[1]))
+            if n and str(n[0]) == "property" and len(n) >= 2:
+                return ("property", str(n[1]))
+            return None
+
+        b_keys = [item_key(n) for n in before_items]
+        a_keys = [item_key(n) for n in after_items]
+        if all(b_keys) and all(a_keys) and len(set(b_keys)) == len(b_keys) and len(set(a_keys)) == len(a_keys):
+            if set(b_keys) != set(a_keys):
+                raise Refusal("place.unexpected_change", f"Footprint {ref} {group_name} identity set changed.",
+                              VIOLATION)
+            a_map = dict(zip(a_keys, after_items))
+            return [(bn, a_map[k]) for k, bn in zip(b_keys, before_items)]
         return list(zip(before_items, after_items))
 
     for bp_node, ap_node in _pair_by_uuid(b_props, a_props, "property"):

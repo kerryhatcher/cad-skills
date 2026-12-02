@@ -1575,14 +1575,31 @@ def test_place_verify_board_refuses_mutations():
     arc_flipped_ok = build_arc_board(True, (2.81, 1.33), (3.81, 0.33), (4.81, 1.33))
     arc_flipped_bad_end = build_arc_board(True, (2.81, 1.33), (3.81, 0.33), (5.81, 1.33))
     arc_flipped_bad_mid = build_arc_board(True, (2.81, 1.33), (3.81, 2.33), (4.81, 1.33))
+    arc_flipped_near_end_mid = build_arc_board(True, (2.81, 1.33), (4.8099, 1.3299), (4.81, 1.33))
     flip_row = [{"ref": "R1", "x": rx, "y": ry, "rotation": rang, "side": "bottom"}]
     pcb.verify_place_board(arc_before, arc_flipped_ok, flip_row)
-    for label, bad_board in (("shifted arc endpoint", arc_flipped_bad_end), ("complementary arc mid", arc_flipped_bad_mid)):
+    for label, bad_board in (
+        ("shifted arc endpoint", arc_flipped_bad_end),
+        ("complementary arc mid", arc_flipped_bad_mid),
+        ("near-endpoint shifted mid", arc_flipped_near_end_mid),
+    ):
         try:
             pcb.verify_place_board(arc_before, bad_board, flip_row)
             raise AssertionError(f"verify_place_board accepted {label}")
         except pcb.Refusal as err:
             assert err.code == "place.unexpected_change", (label, err.code)
+
+    # 10. Permitted fp_arc midpoint normalization on the same circle, plus reordered property and graphic UUIDs.
+    asym_before = build_arc_board(False, (-1.0, 0.5), (0.0, 1.0), (1.0, 0.25))
+    asym_after_tree = pcb.sexp.parse(build_arc_board(True, (-1.0, -0.5), (0.077254, -0.993034), (1.0, -0.25)))
+    asym_fp = next(n for n in asym_after_tree[1:] if isinstance(n, list) and n and str(n[0]) == "footprint"
+                   and str(pcb.prop(n, "Reference")) == "R1")
+    prop_idxs = [i for i, c in enumerate(asym_fp) if isinstance(c, list) and c and str(c[0]) == "property"]
+    gfx_idxs = [i for i, c in enumerate(asym_fp) if isinstance(c, list) and c and str(c[0]).startswith("fp_")]
+    assert len(prop_idxs) >= 2 and len(gfx_idxs) >= 2
+    asym_fp[prop_idxs[0]], asym_fp[prop_idxs[-1]] = asym_fp[prop_idxs[-1]], asym_fp[prop_idxs[0]]
+    asym_fp[gfx_idxs[0]], asym_fp[gfx_idxs[-1]] = asym_fp[gfx_idxs[-1]], asym_fp[gfx_idxs[0]]
+    pcb.verify_place_board(asym_before, sym_flatten.format_sexp(asym_after_tree) + "\n", flip_row)
 
 
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
