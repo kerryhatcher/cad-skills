@@ -6,6 +6,19 @@ The version is the version of the `cad-skills` plugin.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-02
+
+### Added
+
+- `pcb-design` 1.1.1: Document the runtime image contents in `references/runtime.md` and report `inventory` in `pcb.py env --json`.
+- `pcb-design` 1.1.1: Add a CAUTION against `pcbnew.ZONE_FILLER` and the direct `kicad-cli` refill command in `references/placement-routing.md`.
+- `pcb-design` 1.1.1: Write the scope limit in `SKILL.md`. This version does not support a new board from an empty schematic.
+
+### Fixed
+
+- `pcb-design` 1.1.1: Report `cli.input_missing` with exit 2 and no traceback when project records are absent.
+- `cad-skills` plugin: Use `CLAUDE_PLUGIN_ROOT` or `pwd -L` in `session-start.sh`. The hook reports the logical plugin path.
+
 ## [1.2.0] - 2026-12-02
 
 ### Added
@@ -69,7 +82,8 @@ First release of the Claude Code plugin and marketplace. The plugin `cad-skills`
 - Convert all documentation, code comments and messages to ASD-STE100 Simplified Technical English (#2).
 - Add CI with actions pinned to commit hashes.
 
-[Unreleased]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/kerryhatcher/cad-skills/compare/7776382...88fe5d3
 [1.1.0]: https://github.com/kerryhatcher/cad-skills/commit/7776382
 [1.0.0]: https://github.com/kerryhatcher/cad-skills/commit/c388cf3

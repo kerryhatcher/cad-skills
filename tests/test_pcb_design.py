@@ -764,6 +764,169 @@ def test_gitignore_exception_is_template_history_only() -> None:
         assert ignored(path) == 0, f"{path} must stay ignored"
 
 
+def test_commands_without_records_report_finding_without_traceback() -> None:
+    """Each command on an empty directory or a kicad-only directory reports a finding code and no traceback."""
+    finding_re = re.compile(r"(?m)^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*:")
+    commands = [
+        ("env",),
+        ("env", "--json"),
+        ("check",),
+        ("erc",),
+        ("drc",),
+        ("sim",),
+        ("settings",),
+        ("export",),
+        ("interface",),
+        ("update", "--adapter", "manual"),
+        ("update", "--adapter", "gui"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="pcb-design-") as tmp:
+        root = Path(tmp)
+        empty = root / "empty"
+        empty.mkdir()
+        kicad_only = root / "kicad_only"
+        (kicad_only / "kicad").mkdir(parents=True)
+        kicad_with_board = root / "kicad_with_board"
+        shutil.copytree(TEMPLATE / "kicad", kicad_with_board / "kicad")
+        for label, project in (("empty", empty), ("kicad_only", kicad_only), ("kicad_with_board", kicad_with_board)):
+            check_exit = run_pcb(project, "check").returncode
+            env_json = run_pcb(project, "env", "--json")
+            assert env_json.returncode == check_exit == 2, (label, env_json.returncode, check_exit)
+            assert "cli.input_missing" in env_json.stderr and "toolchain.lock.json" in env_json.stderr, env_json.stderr
+            report = json.loads(env_json.stdout)
+            assert report["status"] == "records_missing", report
+            for argv in commands:
+                proc = run_pcb(project, *argv)
+                combined = proc.stdout + proc.stderr
+                assert "Traceback" not in combined, (label, argv, combined)
+                if label == "kicad_with_board" and argv == ("settings",):
+                    assert proc.returncode == 0, (label, argv, combined)
+                    continue
+                assert proc.returncode != 0, (label, argv, combined)
+                assert finding_re.search(proc.stderr) is not None, (label, argv, proc.stderr)
+
+
+def test_session_start_hook_reports_logical_plugin_path() -> None:
+    """The SessionStart hook uses CLAUDE_PLUGIN_ROOT when set, or the logical link path."""
+    import os
+    hook_real = ROOT / "plugins/cad-skills"
+    with tempfile.TemporaryDirectory(prefix="pcb-hook.") as tmp:
+        link_plugin = Path(tmp) / "linked.plugin"
+        link_plugin.symlink_to(hook_real, target_is_directory=True)
+        link_hook = link_plugin / "hooks/session-start.sh"
+        physical = str(hook_real.resolve())
+        base_env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_ROOT"}
+        cases = [
+            ("without_var", str(link_hook), base_env),
+            ("with_var", str(hook_real / "hooks/session-start.sh"), {**base_env, "CLAUDE_PLUGIN_ROOT": str(link_plugin)}),
+        ]
+        for label, script, env in cases:
+            proc = subprocess.run(["bash", script], capture_output=True, text=True, env=env)
+            assert proc.returncode == 0, (label, proc.stderr)
+            payload = json.loads(proc.stdout)
+            context = payload["hookSpecificOutput"]["additionalContext"]
+            assert str(link_plugin) in context, (label, context)
+            assert physical not in context, (label, context)
+            match = re.search(r"installed at (.+?)\. The skill documents", context)
+            assert match is not None, context
+            reported = Path(match.group(1))
+            assert reported == link_plugin, (label, reported, link_plugin)
+            help_proc = subprocess.run(["uv", "run", str(reported / "skills/pcb-design/scripts/pcb.py"), "--help"],
+                                       capture_output=True, text=True)
+            assert help_proc.returncode == 0, (label, help_proc.stderr)
+
+
+        # A tab or form feed in CLAUDE_PLUGIN_ROOT still produces JSON.
+        for suffix in ("linked\tplugin", "linked\fplugin"):
+            ctrl_dir = Path(tmp) / suffix
+            ctrl_dir.symlink_to(hook_real, target_is_directory=True)
+            ctrl_proc = subprocess.run(["bash", str(hook_real / "hooks/session-start.sh")], capture_output=True, text=True,
+                                       env={**base_env, "CLAUDE_PLUGIN_ROOT": str(ctrl_dir)})
+            assert ctrl_proc.returncode == 0, (suffix, ctrl_proc.stderr)
+            ctrl_ctx = json.loads(ctrl_proc.stdout)["hookSpecificOutput"]["additionalContext"]
+            assert str(ctrl_dir) in ctrl_ctx, (suffix, ctrl_ctx)
+        # If uv cannot start Python, the hook falls through to jq or python3 and still outputs JSON.
+        fb_proc = subprocess.run(["bash", str(hook_real / "hooks/session-start.sh")], capture_output=True, text=True,
+                                 env={**base_env, "CLAUDE_PLUGIN_ROOT": str(link_plugin),
+                                      "UV_PYTHON": "/nonexistent/cad-review-python"})
+        assert fb_proc.returncode == 0, fb_proc.stderr
+        fb_ctx = json.loads(fb_proc.stdout)["hookSpecificOutput"]["additionalContext"]
+        assert str(link_plugin) in fb_ctx, fb_ctx
+
+
+def test_runtime_inventory_matches_env_json() -> None:
+    """The measured inventory in env --json matches the lists in references/runtime.md."""
+    pcb = load_pcb_module()
+    # A timeout in measure_inventory returns None and raises no traceback.
+    real_run = pcb.subprocess.run
+
+    def timeout_run(argv, *a, **kw):
+        raise subprocess.TimeoutExpired(argv, 300)
+
+    pcb.subprocess.run = timeout_run
+    try:
+        assert pcb.measure_inventory("localhost/cad-skills-pcb:b6") is None
+    finally:
+        pcb.subprocess.run = real_run
+
+    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+        print("  skip test_runtime_inventory_matches_env_json (image absent)")
+        return
+    proc = subprocess.run(PCB + ["env", "--image", pcb.DEFAULT_IMAGE, "--json"], capture_output=True, text=True, cwd=SKILL)
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(proc.stdout)
+    inv = report["inventory"]
+    assert isinstance(inv, dict), report
+    doc = (SKILL / "references/runtime.md").read_text(encoding="utf-8")
+    assert "Do not install a package at run time. A probe with `uv run --with` is a package installation." in doc
+
+    def section(heading: str) -> str:
+        start = doc.index(f"### {heading}\n")
+        rest = doc[start + len(f"### {heading}\n"):]
+        end = re.search(r"(?m)^##+ ", rest)
+        return rest[:end.start()] if end else rest
+
+    doc_execs = re.findall(r"(?m)^- `([^`]+)`", section("Executables"))
+    doc_imports = re.findall(r"(?m)^- `([^`]+)`", section("Python imports"))
+    dist_block = re.search(r"```text\n(.*?)\n```", section("Python distributions"), re.S)
+    assert dist_block is not None
+    doc_dists = [line.strip() for line in dist_block.group(1).splitlines() if line.strip()]
+    doc_absent = re.findall(r"(?m)^- `([^`]+)`", section("Absent items"))
+    assert inv["executables"] == doc_execs, (inv["executables"], doc_execs)
+    assert inv["python_imports"] == doc_imports, (inv["python_imports"], doc_imports)
+    assert inv["python_distributions"] == doc_dists, (inv["python_distributions"], doc_dists)
+    assert inv["absent"] == doc_absent, (inv["absent"], doc_absent)
+
+
+def test_drc_refill_clears_hole_and_edge_clearance() -> None:
+    """drc --refill-zones repairs a zone that covers an NPTH hole and touches the board edge."""
+    pcb = load_pcb_module()
+    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+        print("  skip test_drc_refill_clears_hole_and_edge_clearance (image absent)")
+        return
+    with tempfile.TemporaryDirectory(prefix="pcb-zone-") as tmp:
+        project = fresh_project(Path(tmp))
+        board_path = project / "kicad/board.kicad_pcb"
+        text = board_path.read_text(encoding="utf-8")
+        # Expand the zone outline to touch the board edge and replace its fill with a rectangle over the NPTH holes.
+        bad_poly = "(xy 100 100) (xy 140 100) (xy 140 125) (xy 100 125)"
+        text = text.replace("(xy 101 101) (xy 139 101) (xy 139 124) (xy 101 124)", bad_poly, 1)
+        start = text.index("(filled_polygon")
+        end = text.index("\n\t)\n\t(embedded_fonts", start)
+        bad_fill = f'(filled_polygon\n\t\t\t(layer "B.Cu")\n\t\t\t(pts\n\t\t\t\t{bad_poly}\n\t\t\t)\n\t\t)'
+        board_path.write_text(text[:start] + bad_fill + text[end:], encoding="utf-8")
+        before = run_pcb(project, "drc")
+        assert before.returncode == 1, before.stdout + before.stderr
+        before_rules = {f["rule"] for f in result_of(project, "drc")["unwaived"]}
+        assert "hole_clearance" in before_rules, before_rules
+        assert "copper_edge_clearance" in before_rules, before_rules
+        after = run_pcb(project, "drc", "--refill-zones")
+        assert after.returncode == 0, after.stdout + after.stderr
+        after_rules = {f["rule"] for f in result_of(project, "drc")["findings"]}
+        assert "hole_clearance" not in after_rules, after_rules
+        assert "copper_edge_clearance" not in after_rules, after_rules
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 

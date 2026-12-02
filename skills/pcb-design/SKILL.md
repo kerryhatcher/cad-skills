@@ -2,7 +2,7 @@
 name: pcb-design
 description: Edit a KiCad 10 board project with native schematic edits, check it with ERC, DRC, simulation and export checks, and prepare a neutral manufacturing export. Use for RC and small bare-board designs. Not for SKiDL circuits.
 metadata:
-  version: "1.1.0"
+  version: "1.1.1"
 ---
 
 # pcb-design
@@ -15,6 +15,7 @@ The script `scripts/pcb.py` checks the project and runs the tools. The script ne
 | Route | Status |
 |---|---|
 | Native schematic (`${PROJECT}/kicad/board.kicad_sch`) with six measured edit kinds: value, add part, remove part, footprint, reorder, no edit | Supported. See `references/native-edit.md`. |
+| New board from an empty schematic | Not supported in this version. Start from `templates/rc-bare-board` and add parts with native edits. |
 | SKiDL generated schematic | Refused. `source.skidl_unsupported`, exit 2. |
 | Netlist import, IPC API, pcbnew updater | Not used. `pcbnew` only reads the board. |
 | GUI update adapter (`update --adapter gui`) | Supported only for the measured image IDs (KiCad 10.0.5, one measured dialog layout). The controller refuses another image ID. See `references/gui-update.md`. |
