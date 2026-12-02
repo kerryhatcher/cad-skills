@@ -1006,6 +1006,27 @@ def test_init_refuses_tampered_supplier_profile() -> None:
         assert not (project / "board.yaml").exists() and not (project / "manufacturing").exists()
 
 
+def test_part_lifecycle_warning_does_not_block_readiness() -> None:
+    """A part record with lifecycle nrnd or obsolete gives a warning finding and does not block readiness."""
+    pcb = load_pcb_module()
+    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+        print("  skip test_part_lifecycle_warning_does_not_block_readiness (image absent)")
+        return
+    with tempfile.TemporaryDirectory(prefix="pcb-lifecycle-") as tmp:
+        project = fresh_project(Path(tmp))
+        for op in ("erc", "drc", "sim"):
+            assert run_pcb(project, op).returncode == 0, op
+        part_path = project / "components/part.yaml"
+        part = yaml.safe_load(part_path.read_text(encoding="utf-8"))
+        for state in ("nrnd", "obsolete"):
+            part["lifecycle"] = state
+            part["lifecycle_checked"] = "2026-12-02"
+            part_path.write_text(yaml.safe_dump(part, sort_keys=False), encoding="utf-8")
+            proc = run_pcb(project, "check", "--for", "ready")
+            assert proc.returncode == 0, (state, proc.stdout + proc.stderr)
+            assert "part.lifecycle_warning" in proc.stderr and state in proc.stderr, (state, proc.stderr)
+
+
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 
 

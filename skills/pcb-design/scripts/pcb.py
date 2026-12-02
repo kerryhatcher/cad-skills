@@ -1281,10 +1281,17 @@ def cmd_check(args) -> int:
         for code_, file, message in problems:
             say(code_, f"{file}: {message}")
         return code if code >= 2 else INVOCATION
+    warnings = []
     for comp in sorted(glob.glob(str(project / "components" / "*.yaml"))):
         c_code, c_report = VAL.build_report([comp], SCHEMAS, None, None)
         for f in c_report["findings"]:
             problems.append((f["code"], f["file"], f["message"]))
+        if c_code == OK:
+            part = VAL.load_record(Path(comp))
+            lifecycle = part.get("lifecycle")
+            if lifecycle in ("nrnd", "obsolete"):
+                warnings.append(("part.lifecycle_warning", comp,
+                                 f"warning: The part lifecycle is {lifecycle}."))
     targets = ["erc", "drc", "sim"] if args.for_ == "ready" else [args.for_]
     if args.for_ == "ready":
         ok_iface, reason_iface = interface_ready(project)
@@ -1306,6 +1313,8 @@ def cmd_check(args) -> int:
         for residual in sorted(p for p in staging.iterdir() if p.is_dir()):
             problems.append(("staging.residual", residual.relative_to(project).as_posix(),
                              "A disposable staging directory remains from an interrupted run. Remove it."))
+    for code_, file, message in warnings:
+        say(code_, f"{file}: {message}")
     for code_, file, message in problems:
         say(code_, f"{file}: {message}")
     print("check: ready" if not problems else "check: not ready")

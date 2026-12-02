@@ -23,3 +23,45 @@ Each decision names the record that stores its value and the check that closes i
 | 17 | Ready state | `${PROJECT}/out/reports/*.result.json` | `check --for ready` |
 
 Do the decisions in this order. Each change to the board stales the results that depend on it.
+
+## Supplier profile
+
+- The `pcb-fab-package` skill holds profiles for OSH Park, JLCPCB and PCBWay.
+- A profile from that skill is an applicable `${PROJECT}/manufacturing/supplier.yaml`. Give its path to `pcb.py init --supplier-profile`.
+- `evidence_sha256` is the hash of the supplier page. The retrieval and the source review belong to `pcb-fab-package` (`fetch_sources.py` and `fab.py review-source`).
+- The JLCPCB and PCBWay profiles contain values only. Fabrication checks for these suppliers stop with exit 2.
+- Never calculate `evidence_sha256` from text that you wrote. If no captured page exists, keep `example-two-layer` and report that the supplier is not qualified.
+- To apply the rules of the supplier in KiCad, copy the matching `.kicad_dru` file from the `supplier/rules/` folder of `pcb-fab-package` into `${PROJECT}/kicad/`. `closure_paths()` already includes `kicad/*.kicad_dru`.
+
+## Read a dimension drawing
+
+1. Put the downloaded file in a new, empty directory.
+2. Record the part number, the source URL, the revision, the page, the units and the view direction (top or bottom).
+3. Read the vector data first with `pdftotext`:
+
+   ```bash
+   pdftotext -bbox-layout -f PAGE -l PAGE FILE.pdf -
+   ```
+
+   If the page gives dimension text, use these values.
+4. Render the page and crop the detail with `pdftoppm`:
+
+   ```bash
+   pdftoppm -r 600 -png -f PAGE -l PAGE -x X -y Y -W W -H H FILE.pdf OUT
+   ```
+
+   Read the crop with the image reader of the agent.
+5. Write each dimension in a table with its source (vector or image). Write "unknown" for a dimension that you cannot read. Do not estimate.
+6. Do the arithmetic checks: compare the pitch total with the overall dimension, and compare the hole positions with the body outline.
+7. After you make the footprint, export it with `kicad-cli fp export svg` and compare it with the crop. Look for a mirrored pattern.
+8. Record the table in `${PROJECT}/components/` with the part record.
+
+## A part that is not in the stock libraries
+
+The skill does not ship a library of maker parts. A footprint that no person compared with the physical part is not qualified.
+
+1. Make a project-local library: `${PROJECT}/kicad/NAME.kicad_sym` and `${PROJECT}/kicad/NAME.pretty/`.
+2. Add `${KIPRJMOD}` entries for those paths to `${PROJECT}/kicad/sym-lib-table` and `${PROJECT}/kicad/fp-lib-table`. The input closure already includes these paths.
+3. For XIAO modules, examine `Seeed-Studio/OPL_Kicad_Library` as a supplier source.
+4. Record the source URL, the license, `lifecycle` (`active`, `nrnd`, `obsolete` or `unknown`) and `lifecycle_checked` in the part record under `${PROJECT}/components/`.
+5. Run `pcb.py check`. A part with `lifecycle` set to `nrnd` or `obsolete` produces a warning finding and does not block readiness.
