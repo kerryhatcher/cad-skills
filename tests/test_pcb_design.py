@@ -930,9 +930,6 @@ def test_drc_refill_clears_hole_and_edge_clearance() -> None:
 def test_init_creates_valid_records_and_protects_existing() -> None:
     """pcb.py init creates validated records for a kicad-only project, never overwrites them, and keeps KiCad bytes."""
     pcb = load_pcb_module()
-    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
-        print("  skip test_init_creates_valid_records_and_protects_existing (image absent)")
-        return
     oshpark = ROOT / "skills/pcb-fab-package/supplier/profiles/oshpark-two-layer.yaml"
     with tempfile.TemporaryDirectory(prefix="pcb-init-") as tmp:
         root = Path(tmp)
@@ -974,6 +971,10 @@ def test_init_creates_valid_records_and_protects_existing() -> None:
         assert dry.returncode == 0, dry.stdout + dry.stderr
         assert "toolchain.lock.json" in dry.stdout and "board.yaml" in dry.stdout
         assert not (project / "board.yaml").exists() and not (project / "toolchain.lock.json").exists()
+
+        if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+            print("  skip image portion of test_init_creates_valid_records_and_protects_existing (image absent)")
+            return
 
         # Real init with OSH Park profile.
         init_proc = run_pcb(project, "init", "--supplier-profile", str(oshpark))
@@ -1055,24 +1056,31 @@ def test_init_arc_extents_and_post_replace_rollback() -> None:
     assert abs(info["width_mm"] - 10.0) < 0.01, info
     assert abs(info["height_mm"] - 20.0) < 0.01, info
 
-    # Simulate PostReplaceError after writing the first file in cmd_init: rollback removes the file.
-    if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
-        return
+    # Simulate PostReplaceError on a later write with stubbed runtime probes: rollback removes all files and new dirs.
     oshpark = ROOT / "skills/pcb-fab-package/supplier/profiles/oshpark-two-layer.yaml"
     with tempfile.TemporaryDirectory(prefix="pcb-init-rollback-") as tmp:
         project = Path(tmp) / "p"
         shutil.copytree(TEMPLATE / "kicad", project / "kicad")
         real_write = pcb.write_bytes
+        real_img_id = pcb.image_id
+        real_tools = pcb.measure_tools
+        real_pyv = pcb.measure_python_version
         calls = 0
 
-        def fail_after_write(proj, rel, data):
+        def fail_on_fourth_write(proj, rel, data):
             nonlocal calls
             calls += 1
             real_write(proj, rel, data)
-            if calls == 1:
+            if calls == 4:
                 raise pcb.PIO.PostReplaceError("simulated sync failure")
 
-        pcb.write_bytes = fail_after_write
+        pcb.write_bytes = fail_on_fourth_write
+        pcb.image_id = lambda ref: "a" * 64
+        pcb.measure_tools = lambda img, tools=None: {
+            "kicad-cli": {"exit": 0, "version": "10.0.5"},
+            "ngspice": {"exit": 0, "version": "ngspice-44.2"},
+        }
+        pcb.measure_python_version = lambda img: "3.13.5"
         try:
             import argparse
             ns = argparse.Namespace(project=str(project), supplier_profile=str(oshpark), image=None, dry_run=False)
@@ -1081,9 +1089,15 @@ def test_init_arc_extents_and_post_replace_rollback() -> None:
                 raise AssertionError("cmd_init must propagate PostReplaceError")
             except pcb.PIO.PostReplaceError:
                 pass
-            assert not (project / "board.yaml").exists(), "rolled-back file must not remain on disk"
+            for rel in pcb.INIT_FILES:
+                assert not (project / rel).exists(), f"rolled-back file remains: {rel}"
+            assert not (project / "manufacturing").exists(), "new manufacturing/ directory remains"
+            assert not (project / "mechanical").exists(), "new mechanical/ directory remains"
         finally:
             pcb.write_bytes = real_write
+            pcb.image_id = real_img_id
+            pcb.measure_tools = real_tools
+            pcb.measure_python_version = real_pyv
 
 
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
