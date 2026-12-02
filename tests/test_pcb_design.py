@@ -1067,14 +1067,15 @@ def test_init_arc_extents_and_post_replace_rollback() -> None:
         real_pyv = pcb.measure_python_version
         calls = 0
 
-        def fail_on_fourth_write(proj, rel, data):
+        def fail_on_last_write(proj, rel, data):
             nonlocal calls
             calls += 1
             real_write(proj, rel, data)
-            if calls == 4:
+            if calls == len(pcb.INIT_FILES):
+                assert (proj / "manufacturing").is_dir() and (proj / "mechanical").is_dir()
                 raise pcb.PIO.PostReplaceError("simulated sync failure")
 
-        pcb.write_bytes = fail_on_fourth_write
+        pcb.write_bytes = fail_on_last_write
         pcb.image_id = lambda ref: "a" * 64
         pcb.measure_tools = lambda img, tools=None: {
             "kicad-cli": {"exit": 0, "version": "10.0.5"},
