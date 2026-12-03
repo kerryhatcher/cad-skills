@@ -14,7 +14,7 @@ This procedure builds a new bare board from an empty KiCad project or from a cop
 8. Run `pcb.py update --adapter gui --expect FILE`.
 9. Write a YAML placement table with `ref`, `x`, `y`, `rotation` and `side`.
 10. Run `pcb.py place --project DIR --table FILE`.
-11. Route the board manually (see `placement-routing.md`).
+11. Route the board manually, or lock important nets and run `pcb.py route --project DIR` (see `placement-routing.md`).
 12. Run `pcb.py drc --refill-zones`.
 13. Update `${PROJECT}/mechanical/board-interface.json` with the current outline, holes, height limits and `board_sha256` of the saved board.
 14. Run `pcb.py interface --project DIR --record-review --reviewer NAME` with `--examined` pointers.
@@ -37,5 +37,5 @@ This procedure builds a new bare board from an empty KiCad project or from a cop
 - Copper layers: two layers (`F.Cu` and `B.Cu`).
 - Trial count: 14 parts (one derived symbol `74xx:74HC165`, one project-local footprint and one repeated sheet with two instances).
 - KiCad version: 10.0.5 only.
-- Certified runtime image: `localhost/cad-skills-pcb:b6` (`GUI_IMAGE_IDS` digest `b2731833711a1df0d955038c10582f1893d27743df5d9fcd52e107cb35892a5f`).
+- Certified runtime images: `localhost/cad-skills-pcb:b7` (`GUI_IMAGE_IDS` digest `171251078c4d61f367af362b1f0b2845a4487d92ec39bc3816650d5a190c3b57`) and `localhost/cad-skills-pcb:b6` (`b2731833711a1df0d955038c10582f1893d27743df5d9fcd52e107cb35892a5f`).
 - Parity check: zero `schematic_parity` findings after the GUI update and after `pcb.py place`. A second GUI update changes zero bytes.

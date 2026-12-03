@@ -9,11 +9,11 @@ Run from `skills/pcb-design`. Each command takes the fixture directory as `--pro
 ```bash
 uv run templates/mech-fit-a/make_fixture.py --out DIR      # generate the fixture
 uv run scripts/mechanical.py check --fixture DIR           # contract rules only
-uv run scripts/mechanical.py export --project DIR          # STEP, DXF and separate drill files
+uv run scripts/mechanical.py export --project DIR [--with-models]  # STEP, DXF and separate drill files
 uv run scripts/mechanical.py fit --project DIR             # comparisons C01 to C12
 uv run scripts/mechanical.py release --project DIR         # publish mech-release/1
 uv run scripts/pcb.py mechanical {check|readiness|fit|release} DIR            # thin dispatch
-uv run scripts/pcb.py mechanical export DIR [--image REF]                     # thin dispatch, optional image
+uv run scripts/pcb.py mechanical export DIR [--image REF] [--with-models]     # thin dispatch, optional image and 3D models
 ```
 
 `pcb.py mechanical` only dispatches to `mechanical.py` through `uv run`, so the CadQuery header of the module applies. The fixture path is positional. `--image` is optional and applies to `export` only.
@@ -88,6 +88,23 @@ The connector side and insertion depth must agree across the interface frame, th
 - A source part or connector frame has no evidence record: refused by reference.
 - A test-only variant may not release.
 - The export settings lack a required switch, including `--excellon-separate-th`: exit 2.
+
+## Project-local and stock 3D models
+
+A project-local footprint names a project-local 3D model through `${KIPRJMOD}`. For example:
+
+```text
+(model "${KIPRJMOD}/models/part.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))
+```
+
+Supported 3D model extensions are `.step`, `.stp` and `.wrl`.
+`closure_paths()` in `../scripts/pcb.py` includes existing `${KIPRJMOD}` model files named by the board or by project-local footprints. The controller refuses a model path outside the project.
+
+When you run `mechanical.py export --with-models`, the script stages project-local models and runs `kicad-cli pcb export step` with `--subst-models` and `-D KICAD10_3DMODEL_DIR=/usr/share/kicad/3dmodels`.
+`mechanical.py` reads the warnings of `kicad-cli`. It reports each missing model as a `model.missing` finding with the footprint reference and sets `assembly_status` to `assembly_incomplete` (exit 1).
+`fit` refuses an `assembly_incomplete` export.
+
+To include stock KiCad 3D models, build the optional `localhost/cad-skills-pcb:b7-models` image (`../runtime/BUILD.md`). Give `--image localhost/cad-skills-pcb:b7-models` to `export --with-models`. Use `b7-models` only for STEP export and render.
 
 ## What the check does not prove
 

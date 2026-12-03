@@ -2,7 +2,7 @@
 
 ## Image
 
-The runtime is the local image `localhost/cad-skills-pcb:b6`, built from `runtime/Containerfile`. The lock file `toolchain.lock.json` names the image and its ID. The ID of the local image must equal the lock digest. Otherwise `check` and every tool command exit 2 with `runtime.image_mismatch`.
+The runtime is the local image `localhost/cad-skills-pcb:b7`, built from `../runtime/Containerfile`. An optional image `localhost/cad-skills-pcb:b7-models` (`--target models`) adds stock KiCad 3D models for STEP export and render only. The `gui` update adapter stays on `b7`. The lock file `toolchain.lock.json` names the image and its ID. The ID of the local image must equal the lock digest. Otherwise `check` and every tool command exit 2 with `runtime.image_mismatch`.
 
 ## Execution routes
 
@@ -20,6 +20,7 @@ The runtime is the local image `localhost/cad-skills-pcb:b6`, built from `runtim
 | ngspice | 44.2 | `ngspice --version` |
 | uv | 0.12.5 | `uv --version` |
 | pcbnew | 10.0.5 | `/usr/bin/python3 -c "import pcbnew"` |
+| Freerouting CLI | 2.6.0 | `freerouting-cli --gui.enabled=false --usage_and_diagnostic_data.disable_analytics=true -h` |
 
 Run `uv run scripts/pcb.py env --project PROJECT` to measure the versions again.
 
@@ -39,6 +40,7 @@ The image includes these executables for the agent:
 - `/usr/bin/python3`
 - `pdftoppm`
 - `pdftotext`
+- `freerouting-cli`
 
 ### Python imports
 
@@ -132,13 +134,12 @@ zstd
 
 ### Absent items
 
-These items are absent from the image:
+These items are absent from the `b7` image:
 
 - `java` (Java)
-- `freerouting` (Freerouting)
 - `kicad-skip`
 - `skidl` (SKiDL)
-- `stock-3d-models` (the stock 3D models)
+- `stock-3d-models` (the stock 3D models; present only in optional `b7-models`)
 
 ## Image identity for the gui adapter
 
