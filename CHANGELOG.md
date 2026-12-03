@@ -6,6 +6,21 @@ The version is the version of the `cad-skills` plugin.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-02
+
+### Added
+
+- `pcb-design` 1.4.0: Add `pcb.py route --project DIR [--max-passes N] [--timeout SEC]` and container worker `scripts/route_board.py` with Freerouting CLI 2.6.0, whole-board structural checks, locked-trace protection and unconnected-item refusal.
+- `pcb-design` 1.4.0: Include project-local `${KIPRJMOD}` 3D models (`.step`, `.stp`, `.wrl`) in `closure_paths()`.
+- `pcb-design` 1.4.0: Parse `kicad-cli` STEP export warnings in `scripts/mechanical.py`, report each missing model as a `model.missing` finding with its footprint reference, mark the export `assembly_incomplete` (exit 1), and add `--with-models`.
+- `pcb-design` 1.4.0: Add the optional `models` target (`localhost/cad-skills-pcb:b7-models`) with `kicad-packages3d` `10.0.4~ubuntu25.10.1` for STEP export and render.
+
+### Changed
+
+- `pcb-design` 1.4.0 and `pcb-fab-package`: Update the runtime image recipe and defaults to `localhost/cad-skills-pcb:b7` with Freerouting CLI 2.6.0 pinned by SHA-256.
+- `pcb-design` 1.4.0: Certify the `gui` update adapter on `localhost/cad-skills-pcb:b7`, update `templates/rc-bare-board/toolchain.lock.json`, `templates/mech-fit-a/export-settings.json`, `references/runtime.md`, `references/placement-routing.md`, `references/mechanical-fit.md` and `references/new-board.md`.
+- Record Freerouting CLI 2.6.0 (GPL-3.0) and optional `kicad-packages3d` (CC-BY-SA 4.0) in `docs/release-licensing.md`.
+
 ## [1.4.0] - 2026-12-02
 
 ### Added
@@ -107,7 +122,8 @@ First release of the Claude Code plugin and marketplace. The plugin `cad-skills`
 - Convert all documentation, code comments and messages to ASD-STE100 Simplified Technical English (#2).
 - Add CI with actions pinned to commit hashes.
 
-[Unreleased]: https://github.com/kerryhatcher/cad-skills/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/kerryhatcher/cad-skills/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/kerryhatcher/cad-skills/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/kerryhatcher/cad-skills/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/kerryhatcher/cad-skills/compare/v1.2.0...v1.2.1

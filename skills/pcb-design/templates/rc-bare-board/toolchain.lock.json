@@ -4,8 +4,8 @@
   "python": "3.13.5",
   "execution": "container",
   "container": {
-    "image": "localhost/cad-skills-pcb:b6",
-    "digest": "sha256:b2731833711a1df0d955038c10582f1893d27743df5d9fcd52e107cb35892a5f"
+    "image": "localhost/cad-skills-pcb:b7",
+    "digest": "sha256:171251078c4d61f367af362b1f0b2845a4487d92ec39bc3816650d5a190c3b57"
   },
   "tools": {
     "kicad": {
@@ -30,7 +30,10 @@
       "used": false
     },
     "freerouting": {
-      "used": false
+      "used": true,
+      "version": "2.6.0",
+      "source_url": "https://github.com/freerouting/freerouting/releases/tag/v2.6.0",
+      "license": "GPL-3.0-only"
     }
   },
   "libraries": [],

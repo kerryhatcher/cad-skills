@@ -2,14 +2,14 @@
 
 ## Image
 
-The runtime is the local image `localhost/cad-skills-pcb:b6`, built from `runtime/Containerfile`. The lock file `toolchain.lock.json` names the image and its ID. The ID of the local image must equal the lock digest. Otherwise `check` and every tool command exit 2 with `runtime.image_mismatch`.
+The runtime is the local image `localhost/cad-skills-pcb:b7`, built from `../runtime/Containerfile`. An optional image `localhost/cad-skills-pcb:b7-models` (`--target models`) installs `kicad-packages3d` `10.0.4~ubuntu25.10.1` for STEP export and render only. That package matches `kicad-footprints` and `kicad-symbols` (`10.0.4~ubuntu25.10.1`) in the KiCad 10 PPA alongside KiCad `10.0.5`. The `gui` update adapter stays on `b7`. The lock file `toolchain.lock.json` names the image and its ID. The ID of the local image must equal the lock digest. Otherwise `check` and all tool commands exit 2 with `runtime.image_mismatch`.
 
 ## Execution routes
 
 `--runtime auto|container|native` selects the route. `auto` follows the lock field `execution`. Nothing falls back silently. A conflicting explicit route exits 2 (`runtime.conflict`).
 
 - Container route: each tool runs in the image by podman, as described below.
-- Native route: the controller runs the same tool commands directly, with the `/work` and `/worker` paths mapped to the staged directories. Each operation checks its own prerequisites: `erc` and `drc` need `kicad-cli`, `sim` needs `ngspice`, and `export` needs `kicad-cli` and `pcbnew`. A missing ngspice therefore does not block ERC. The measured native versions must equal the lock for the tools that the operation uses. A different version exits 2 (`runtime.version_mismatch`).
+- Native route: the controller runs the same tool commands directly, with the `/work` and `/worker` paths mapped to the staged directories. Each operation examines its own prerequisites. ERC and DRC use `kicad-cli`. Simulation uses `ngspice`. Export uses `kicad-cli` and `pcbnew`. A missing ngspice therefore does not block ERC. `route` runs only in the container runtime (`route.container_only`) so Freerouting runs with `--network none`. The measured native versions must equal the lock for the tools that the operation uses. A different version exits 2 (`runtime.version_mismatch`).
 - Measured coverage: the native route ran inside the existing runtime image with a native lock (the native test of the focused test file). The host has no KiCad installation, so `--runtime native` on the host exits 2 with `runtime.native_unavailable`. The host installation is not measured.
 
 ## Measured versions
@@ -20,6 +20,7 @@ The runtime is the local image `localhost/cad-skills-pcb:b6`, built from `runtim
 | ngspice | 44.2 | `ngspice --version` |
 | uv | 0.12.5 | `uv --version` |
 | pcbnew | 10.0.5 | `/usr/bin/python3 -c "import pcbnew"` |
+| Freerouting CLI | 2.6.0 | `freerouting-cli --gui.enabled=false --usage_and_diagnostic_data.disable_analytics=true -h` |
 
 Run `uv run scripts/pcb.py env --project PROJECT` to measure the versions again.
 
@@ -39,6 +40,7 @@ The image includes these executables for the agent:
 - `/usr/bin/python3`
 - `pdftoppm`
 - `pdftotext`
+- `freerouting-cli`
 
 ### Python imports
 
@@ -132,13 +134,14 @@ zstd
 
 ### Absent items
 
-These items are absent from the image:
+These items are absent from the `b7` image:
 
 - `java` (Java)
-- `freerouting` (Freerouting)
 - `kicad-skip`
 - `skidl` (SKiDL)
 - `stock-3d-models` (the stock 3D models)
+
+The optional `b7-models` image includes stock 3D models.
 
 ## Image identity for the gui adapter
 

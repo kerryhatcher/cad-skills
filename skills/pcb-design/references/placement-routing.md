@@ -1,6 +1,6 @@
 # Placement and routing
 
-The agent places and routes the parts in KiCad. The CLI checks the result. The CLI does not place or route.
+The agent places and routes the parts in KiCad, or runs `pcb.py place` and `pcb.py route` with whole-board comparisons. The CLI checks the result.
 
 ## Steps
 
@@ -23,7 +23,19 @@ The agent places and routes the parts in KiCad. The CLI checks the result. The C
    kicad-cli pcb drc --refill-zones --save-board --schematic-parity --exit-code-violations board.kicad_pcb
    ```
 
+### Automatic routing (`pcb.py route`)
+
+1. Route and lock power traces and important nets before you run the router.
+2. Run `uv run scripts/pcb.py route --project DIR [--max-passes N] [--timeout SEC]`. This command runs only in the container runtime (`route.container_only`).
+3. The command exports a Specctra DSN file and runs `freerouting-cli` with no network, no GUI and analytics disabled. It then imports the SES file with no display.
+4. The controller compares the complete board before publication. It lets only unlocked traces and vias change. If a footprint, zone, net, board setup or locked trace changes, the controller refuses the result. If a locked trace changes, the controller keeps the input board.
+5. A route that is not complete (`route.incomplete`) or a timeout (`route.timeout`) keeps the input board.
+6. The command does not refill zones. Run `pcb.py drc --refill-zones` next. Then examine the routed board.
+
 ## Limits
+
+- After automatic routing, run DRC with schematic parity. Then examine the board.
+- Route and lock power traces and other important nets before you run `pcb.py route`.
 
 - The refill of a board that KiCad saved after a text edit can change more than the zone fill. The tool refuses such a refill. The reviewer then examines the board.
 - Mounting holes and the connector frame are part of the interface. A change to them needs a review record.

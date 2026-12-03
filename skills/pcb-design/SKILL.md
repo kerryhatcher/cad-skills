@@ -2,7 +2,7 @@
 name: pcb-design
 description: Edit a KiCad 10 board project with native schematic edits, check it with ERC, DRC, simulation and export checks, and prepare a neutral manufacturing export. Use for RC and small bare-board designs. Not for SKiDL circuits.
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # pcb-design
@@ -53,7 +53,7 @@ Run these commands from the skill directory. `DIR` is the fixture directory:
 uv run templates/mech-fit-a/make_fixture.py --out DIR
 uv run scripts/pcb.py mechanical check DIR
 uv run scripts/pcb.py mechanical readiness DIR
-uv run scripts/pcb.py mechanical export DIR [--image REF]
+uv run scripts/pcb.py mechanical export DIR [--image REF] [--with-models] [--models-image REF]
 uv run scripts/pcb.py mechanical fit DIR
 uv run scripts/pcb.py mechanical release DIR
 ```
@@ -102,6 +102,7 @@ See `references/runtime.md`. The option `--runtime auto|container|native` select
 - `templates/mech-fit-a/`: the mechanical fixture and its generator `make_fixture.py`.
 - `scripts/board_inventory.py`: the pcbnew worker that reads holes and placement in the container.
 - `scripts/place_footprints.py`: the pcbnew worker that moves, rotates and flips existing footprints in the container.
+- `scripts/route_board.py`: the container worker that exports Specctra DSN, runs Freerouting and imports SES through pcbnew.
 - `scripts/sym_flatten.py`: flattens derived KiCad symbols with `extends` for `lib_symbols`.
 - `scripts/validate.py`, `scripts/project_io.py`, `scripts/identity.py`, `scripts/sexp.py`: accepted helpers. They are copies and do not change.
 - `contracts/`: the record schemas and the copy of their README.

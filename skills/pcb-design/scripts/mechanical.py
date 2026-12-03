@@ -67,6 +67,17 @@ KICAD = {
     "drill": ["pcb", "export", "drill", "--drill-origin", "plot", "--excellon-units", "mm",
               "--excellon-separate-th", "-o", "out/drill/", "board.kicad_pcb"],
 }
+KICAD_ASSEMBLY_STEP = [
+    "pcb", "export", "step", "--drill-origin", "--subst-models", "--no-extra-pad-thickness",
+    "--min-distance", "0.01mm", "-D", "KICAD10_3DMODEL_DIR=/usr/share/kicad/3dmodels",
+    "-o", "out/assembly.step", "board.kicad_pcb",
+]
+ASSEMBLY_FILE = "assembly.step"
+ASSEMBLY_ROLE = "step_assembly"
+MODEL_URI_RE = re.compile(r'\(model\s+"([^"]+)"')
+MODEL_EXTENSIONS = {".step", ".stp", ".wrl"}
+MISSING_MODEL_RE = re.compile(r"Could not add 3D model for ([^.\r\n]+)\.?")
+FILE_NOT_FOUND_RE = re.compile(r"File not found:\s*(.+)")
 DRILL_OUTPUTS = {"board-PTH.drl": "out/drill/board-PTH.drl", "board-NPTH.drl": "out/drill/board-NPTH.drl"}
 STAGED_OUTPUTS = {"board.step": "out/board.step", "outline.dxf": "out/outline.dxf",
                   "board-PTH.drl": "out/drill/board-PTH.drl", "board-NPTH.drl": "out/drill/board-NPTH.drl"}
@@ -371,13 +382,44 @@ def read_project(project: Path, rel: str) -> bytes:
     return path.read_bytes()
 
 
+def _project_model_rels(project: Path, board_bytes: bytes) -> list[str]:
+    """Return sorted project-relative lexical paths of existing ${KIPRJMOD} 3D models named in the board."""
+    root = project.resolve()
+    rels: set[str] = set()
+    text = board_bytes.decode("utf-8", errors="replace")
+    for uri in MODEL_URI_RE.findall(text):
+        if "${KIPRJMOD}" not in uri:
+            continue
+        raw_path = Path(uri.replace("${KIPRJMOD}", str(root)))
+        if raw_path.suffix.lower() not in MODEL_EXTENSIONS:
+            continue
+        try:
+            confined = PIO.confine(root, raw_path)
+        except PIO.PathEscape:
+            raise MechError("model.path_escape", f"3D model {uri} leaves the project directory.", 1)
+        if ".." in raw_path.parts:
+            raise MechError("model.path_escape",
+                            f"3D model {uri} uses parent traversal and cannot be staged verbatim.", 1)
+        try:
+            rel = raw_path.relative_to(root)
+        except ValueError:
+            raise MechError("model.path_escape", f"3D model {uri} leaves the project directory.", 1)
+        if confined.is_file():
+            rels.add(rel.as_posix())
+    return sorted(rels)
+
+
 def capture(project: Path) -> dict:
-    """Read each consumed input once. Returns {rel: {bytes, sha256, size}}. The bytes are kept for
-    every later calculation, so no calculation reopens a live file (R6, I3)."""
+    """Read each consumed input and project-local 3D model once. Returns {rel: {bytes, sha256, size}}.
+    The bytes are kept for every later calculation, so no calculation reopens a live file (R6, I3)."""
     out = {}
     for rel in CAPTURED:
         data = read_project(project, rel)
         out[rel] = {"bytes": data, "sha256": _sha(data), "size": len(data)}
+    for rel in _project_model_rels(project, out["board.kicad_pcb"]["bytes"]):
+        if rel not in out:
+            data = read_project(project, rel)
+            out[rel] = {"bytes": data, "sha256": _sha(data), "size": len(data)}
     return out
 
 
@@ -390,10 +432,13 @@ def inputs_record(cap: dict) -> dict:
 
 
 def first_stale(recorded: dict, cap: dict) -> dict | None:
-    """Freshness: the first captured input whose hash differs from the recorded hash."""
-    for rel in CAPTURED:
-        if recorded.get(rel, {}).get("sha256") != cap[rel]["sha256"]:
-            return {"input": rel, "expected": recorded.get(rel, {}).get("sha256"), "measured": cap[rel]["sha256"]}
+    """Freshness: the first captured or recorded input whose hash differs or is absent."""
+    keys = list(CAPTURED) + sorted(k for k in (set(recorded) | set(cap)) if k not in CAPTURED)
+    for rel in keys:
+        exp = recorded.get(rel, {}).get("sha256") if isinstance(recorded.get(rel), dict) else None
+        got = cap.get(rel, {}).get("sha256") if isinstance(cap.get(rel), dict) else None
+        if exp != got:
+            return {"input": rel, "expected": exp, "measured": got}
     return None
 
 
@@ -455,8 +500,58 @@ def _export_record_check(record: dict) -> None:
             raise MechError("export.size", f"{name}: a positive byte count is required.", 1)
 
 
-def run_export(project: Path, image_ref: str) -> dict:
-    """Export STEP, DXF and separate PTH and NPTH drill files in the measured local image."""
+def parse_missing_models(log_text: str) -> list[dict]:
+    """Read kicad-cli STEP warnings and return one finding per missing 3D model with its footprint reference."""
+    findings = []
+    lines = log_text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = MISSING_MODEL_RE.search(lines[i])
+        if m:
+            ref = m.group(1).strip()
+            model_path = None
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines):
+                m2 = FILE_NOT_FOUND_RE.search(lines[j])
+                if m2:
+                    model_path = m2.group(1).strip()
+                    i = j
+            msg = f"{ref}: 3D model missing ({model_path})." if model_path else f"{ref}: 3D model missing."
+            findings.append({"code": "model.missing", "ref": ref, "path": model_path, "message": msg})
+        i += 1
+    return findings
+
+
+def _stage_captured_models(stage: Path, cap: dict) -> None:
+    """Write captured project-local 3D model bytes into the staging directory without reopening live files."""
+    for rel, meta in cap.items():
+        if rel in CAPTURED:
+            continue
+        dest = stage / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(meta["bytes"])
+
+
+def _check_assembly_record(project: Path, export: dict) -> None:
+    """Verify the optional published assembly STEP file matches export.json when recorded."""
+    asm = export.get("assembly")
+    if asm is None:
+        return
+    expected_path = f"{EXPORT_DIR}/{ASSEMBLY_FILE}"
+    if (not isinstance(asm, dict) or asm.get("path") != expected_path or asm.get("role") != ASSEMBLY_ROLE
+            or not (isinstance(asm.get("sha256"), str) and len(asm["sha256"]) == 64)
+            or not (isinstance(asm.get("size"), int) and not isinstance(asm.get("size"), bool) and asm["size"] > 0)):
+        raise MechError("export.path", "The assembly STEP export metadata is invalid.", 1)
+    data = read_project(project, asm["path"])
+    if _sha(data) != asm["sha256"] or len(data) != asm["size"]:
+        raise MechError("export.altered", f"The published {ASSEMBLY_FILE} differs from the export record.", 1)
+
+
+def run_export(project: Path, image_ref: str, *, include_models: bool = False,
+               models_image_ref: str | None = None) -> dict:
+    """Export board-only STEP, DXF and separate drill files in the base image, plus optional assembly STEP."""
     import shutil  # noqa: PLC0415
     with PIO.project_lock(project, "mechanical-export"):
         cap = capture(project)
@@ -467,17 +562,48 @@ def run_export(project: Path, image_ref: str) -> dict:
         if settings.get("image_id") != image_id:
             raise MechError("runtime.image_mismatch",
                             f"The pinned image is {settings.get('image_id')}; the local image is {image_id}.", 2)
+        models_id = None
+        models_ref = None
+        if include_models:
+            pinned_models_id = settings.get("models_image_id")
+            if not isinstance(pinned_models_id, str) or not pinned_models_id.strip():
+                raise MechError("runtime.models_image_unpinned",
+                                "export-settings.json must pin models_image_id for --with-models.", 2)
+            models_ref = models_image_ref or settings.get("models_image_ref") or "localhost/cad-skills-pcb:b7-models"
+            models_id = _image_id(models_ref)
+            if pinned_models_id != models_id:
+                raise MechError("runtime.models_image_mismatch",
+                                f"The pinned models image is {pinned_models_id}; the local image is {models_id}.", 2)
         token = _sha(json.dumps(inputs_record(cap), sort_keys=True).encode("utf-8"))[:16]
         stage = _stage_dir(project, "mech", token)
         (stage / "out" / "drill").mkdir(parents=True)
         (stage / "board.kicad_pcb").write_bytes(files["board.kicad_pcb"])
+        commands = dict(KICAD)
         exits, logs = {}, {}
-        for name, args in KICAD.items():
+        for name, args in commands.items():
             code, text = _run_kicad(stage, image_id, args)
             exits[name] = code
             logs[name] = text
             if code != 0:
                 raise MechError("export.kicad_exit", f"kicad-cli {name} exited {code}.", 3)
+        assembly_data = None
+        if include_models:
+            _stage_captured_models(stage, cap)
+            commands["assembly"] = list(KICAD_ASSEMBLY_STEP)
+            code, text = _run_kicad(stage, models_id, KICAD_ASSEMBLY_STEP)
+            exits["assembly"] = code
+            logs["assembly"] = text
+            if code != 0:
+                raise MechError("export.kicad_exit", f"kicad-cli assembly exited {code}.", 3)
+            asm_path = stage / "out" / ASSEMBLY_FILE
+            if not asm_path.is_file():
+                raise MechError("export.missing", f"{ASSEMBLY_FILE} was not produced.", 3)
+            assembly_data = asm_path.read_bytes()
+            if not assembly_data:
+                raise MechError("export.empty", f"{ASSEMBLY_FILE} is empty.", 3)
+        missing_models = parse_missing_models(logs.get("assembly", "") + "\n" + logs.get("step", ""))
+        assembly_status = ("assembly_incomplete" if missing_models
+                           else ("complete" if include_models else "board_only"))
         staged = {}
         for name, rel in STAGED_OUTPUTS.items():
             path = stage / rel
@@ -500,9 +626,18 @@ def run_export(project: Path, image_ref: str) -> dict:
             raise MechError("stale.input", f"{stale['input']} changed during the export; nothing was published.", 1)
         for name, data in staged.items():
             PIO.atomic_write(project, f"{EXPORT_DIR}/{name}", data)
+        assembly_meta = None
+        if assembly_data is not None:
+            PIO.atomic_write(project, f"{EXPORT_DIR}/{ASSEMBLY_FILE}", assembly_data)
+            assembly_meta = {"role": ASSEMBLY_ROLE, "path": f"{EXPORT_DIR}/{ASSEMBLY_FILE}",
+                             "sha256": _sha(assembly_data), "size": len(assembly_data),
+                             "image_id": models_id, "image_ref": models_ref}
         record = {"record": EXPORT_RECORD, "version": RECORD_VERSION, "image_id": image_id, "image_ref": image_ref,
                   "inputs": inputs_record(cap), "exits": exits,
-                  "commands": {k: " ".join(v) for k, v in KICAD.items()}, "outputs": outputs}
+                  "commands": {k: " ".join(v) for k, v in commands.items()}, "outputs": outputs,
+                  "assembly_status": assembly_status, "missing_models": missing_models, "findings": missing_models}
+        if assembly_meta is not None:
+            record["assembly"] = assembly_meta
         PIO.atomic_write(project, f"{EXPORT_DIR}/export.json",
                          (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         shutil.rmtree(stage)
@@ -519,6 +654,10 @@ def run_fit(project: Path) -> dict:
         export_bytes = read_project(project, f"{EXPORT_DIR}/export.json")
         export = _json(export_bytes, "export.json")
         _export_record_check(export)
+        if export.get("assembly_status") == "assembly_incomplete" or export.get("missing_models"):
+            refs = ", ".join(m.get("ref", "?") for m in export.get("missing_models", []))
+            raise MechError("export.assembly_incomplete",
+                            f"The STEP export has missing 3D models ({refs or 'unknown'}). Supply the models first.", 1)
         stale = first_stale(export.get("inputs", {}), cap)
         if stale is not None:
             raise MechError("stale.input", f"{stale['input']} changed after the export; export again.", 1)
@@ -528,6 +667,7 @@ def run_fit(project: Path) -> dict:
             if _sha(data) != meta["sha256"] or len(data) != meta["size"]:
                 raise MechError("export.altered", f"The published {name} differs from the export record.", 1)
             published[name] = data
+        _check_assembly_record(project, export)
         token = _sha(export_bytes)[:16]
         work = _stage_dir(project, "fit", token)
         work.mkdir(parents=True)
@@ -549,6 +689,7 @@ def run_fit(project: Path) -> dict:
         for name, meta in export["outputs"].items():
             if _sha(read_project(project, meta["path"])) != meta["sha256"]:
                 raise MechError("export.altered", f"{name} changed during the fit; nothing was published.", 1)
+        _check_assembly_record(project, export)
         PIO.atomic_write(project, FIT_ASSEMBLY, fit_bytes)
         settings = _json(files["export-settings.json"], "export-settings.json")
         expected = {"electrical_release_id": src["electrical_release_id"], "release_id": src["release_id"],
@@ -693,7 +834,9 @@ def main(argv=None) -> int:
     q.add_argument("--project", required=True, type=Path)
     e = sub.add_parser("export", help="export STEP, DXF and separate drill files in the pinned local image")
     e.add_argument("--project", required=True, type=Path)
-    e.add_argument("--image", default="localhost/cad-skills-pcb:b6")
+    e.add_argument("--image", default="localhost/cad-skills-pcb:b7")
+    e.add_argument("--with-models", action="store_true", help="also write assembly.step with 3D models")
+    e.add_argument("--models-image", default=None, help="image reference for assembly.step (default: b7-models)")
     f = sub.add_parser("fit", help="run comparisons C01 to C12 on the published export")
     f.add_argument("--project", required=True, type=Path)
     r = sub.add_parser("release", help="publish mech-release/1 when the fit is a complete pass")
@@ -707,7 +850,15 @@ def main(argv=None) -> int:
             print(json.dumps(readiness(args.project), sort_keys=True))
             return 0
         if args.command == "export":
-            print(json.dumps(run_export(args.project, args.image)["exits"], sort_keys=True))
+            record = run_export(args.project, args.image, include_models=args.with_models,
+                                models_image_ref=args.models_image)
+            if record.get("assembly_status") == "assembly_incomplete":
+                for finding in record.get("missing_models", []):
+                    print(f"{finding['code']}: {finding['message']}", file=sys.stderr)
+                print(json.dumps({"assembly_status": "assembly_incomplete", "exits": record["exits"],
+                                  "missing_models": record["missing_models"]}, sort_keys=True))
+                return 1
+            print(json.dumps(record["exits"], sort_keys=True))
             return 0
         if args.command == "fit":
             report = run_fit(args.project)

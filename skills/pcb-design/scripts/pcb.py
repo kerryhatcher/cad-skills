@@ -55,7 +55,7 @@ import yaml  # noqa: E402
 
 SKILL_ROOT = HERE.parent
 SCHEMAS = SKILL_ROOT / "contracts" / "schemas"
-DEFAULT_IMAGE = "localhost/cad-skills-pcb:b6"
+DEFAULT_IMAGE = "localhost/cad-skills-pcb:b7"
 OK, VIOLATION, INVOCATION, TOOL = 0, 1, 2, 3
 GUI_TIMEOUT = 900
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
@@ -118,6 +118,44 @@ def sheet_paths(project: Path, root_rel: str) -> list[str]:
 SYSTEM_LIBRARY_ROOTS = ("/usr/share/kicad/",)
 LIBRARY_TABLES = ("kicad/fp-lib-table", "kicad/sym-lib-table")
 LIBRARY_URI = re.compile(r'\(uri\s+"([^"]*)"\)')
+MODEL_URI = re.compile(r'\(model\s+"([^"]+)"')
+MODEL_EXTENSIONS = {".step", ".stp", ".wrl"}
+
+
+def model_closure(project: Path, source_rels: set[str]) -> set[str]:
+    """Project-local 3D model files (.step, .stp, .wrl) named through ${KIPRJMOD} in the board or local footprints."""
+    out = set()
+    root = project.resolve()
+    kicad_dir = root / "kicad"
+    candidates = [rel for rel in sorted(source_rels) if rel == BOARD or rel.endswith(".kicad_mod")]
+    for rel in candidates:
+        path = root / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for uri in MODEL_URI.findall(text):
+            if "${KIPRJMOD}" not in uri:
+                continue
+            raw_path = Path(uri.replace("${KIPRJMOD}", str(kicad_dir)))
+            if raw_path.suffix.lower() not in MODEL_EXTENSIONS:
+                continue
+            try:
+                confined = PIO.confine(root, raw_path)
+            except PIO.PathEscape:
+                raise Refusal("pcb.external_model",
+                              f"{rel} names 3D model {uri}, which is outside the project. Refused.", INVOCATION)
+            if ".." in raw_path.parts:
+                raise Refusal("pcb.external_model",
+                              f"{rel} names 3D model {uri} with parent traversal, which cannot be staged verbatim.",
+                              INVOCATION)
+            try:
+                rel_model = raw_path.relative_to(root)
+            except ValueError:
+                raise Refusal("pcb.external_model",
+                              f"{rel} names 3D model {uri}, which is outside the project. Refused.", INVOCATION)
+            if confined.is_file():
+                out.add(rel_model.as_posix())
+    return out
 
 
 def library_closure(project: Path) -> set[str]:
@@ -170,6 +208,7 @@ def closure_paths(project: Path, op: str) -> list[str]:
         for hit in glob.glob(str(project / pattern)):
             rels.add(Path(hit).relative_to(project).as_posix())
     rels.update(library_closure(project))
+    rels.update(model_closure(project, rels))
     if op == "sim":
         rels.update(Path(p).relative_to(project).as_posix() for p in glob.glob(str(project / "simulations/*.cir")))
         rels.add("simulations/assertions.json")
@@ -305,13 +344,22 @@ def select_runtime(lock: dict, requested: str | None) -> str:
 
 # Tools that each operation needs on the native route. A missing tool blocks only the operations that use it.
 OP_TOOLS = {"erc": ("kicad-cli",), "drc": ("kicad-cli",), "sim": ("ngspice",), "export": ("kicad-cli", "pcbnew"),
-            "place": ("pcbnew",), "update": ("kicad-cli",), "settings": (), "interface": (), "check": ()}
+            "place": ("pcbnew",), "route": ("pcbnew", "freerouting", "kicad-cli"), "update": ("kicad-cli",),
+            "settings": (), "interface": (), "check": ()}
 
 
 def native_check(op: str | None = None) -> None:
     """Check the native prerequisites of one operation. op None (env) checks every tool."""
     tools = OP_TOOLS[op] if op else ("kicad-cli", "ngspice", "pcbnew")
-    missing = [name for name in tools if name != "pcbnew" and shutil.which(name) is None]
+    missing = []
+    for name in tools:
+        if name == "pcbnew":
+            continue
+        if name == "freerouting":
+            if shutil.which("freerouting-cli") is None and shutil.which("freerouting") is None:
+                missing.append("freerouting-cli")
+        elif shutil.which(name) is None:
+            missing.append(name)
     if "pcbnew" in tools:
         probe = subprocess.run(["/usr/bin/python3", "-c", "import pcbnew"], capture_output=True, text=True)
         if probe.returncode != 0:
@@ -334,7 +382,8 @@ def native_versions_ok(lock: dict, op: str | None) -> None:
                           f"{tool} could not be measured for this operation.", INVOCATION)
     checks = {"kicad-cli": ("kicad", measured["kicad-cli"]["version"] if "kicad-cli" in measured else None),
               "ngspice": ("ngspice", (measured["ngspice"]["version"] or "").split("-")[-1] if "ngspice" in measured else None),
-              "pcbnew": ("kicad", (measured["pcbnew"]["version"] or "").split("-")[0] if "pcbnew" in measured else None)}
+              "pcbnew": ("kicad", (measured["pcbnew"]["version"] or "").split("-")[0] if "pcbnew" in measured else None),
+              "freerouting": ("freerouting", measured["freerouting"]["version"] if "freerouting" in measured else None)}
     for tool in needed:
         lock_name, found = checks[tool]
         entry = lock["tools"].get(lock_name, {})
@@ -374,9 +423,12 @@ VERSION_COMMANDS = {
     "ngspice": ["sh", "-c", "ngspice --version | grep -o 'ngspice-[0-9.]*' | head -n 1"],
     "uv": ["uv", "--version"],
     "pcbnew": ["/usr/bin/python3", "-c", "import pcbnew; print(pcbnew.GetBuildVersion())"],
+    "freerouting": ["sh", "-c",
+                    "freerouting-cli --gui.enabled=false --usage_and_diagnostic_data.disable_analytics=true -h "
+                    "| grep -o 'Freerouting CLI v[0-9.]*' | head -n 1 | sed 's/Freerouting CLI v//'"],
 }
 
-INVENTORY_EXECUTABLES = ("kicad-cli", "ngspice", "uv", "/usr/bin/python3", "pdftoppm", "pdftotext")
+INVENTORY_EXECUTABLES = ("kicad-cli", "ngspice", "uv", "/usr/bin/python3", "pdftoppm", "pdftotext", "freerouting-cli")
 INVENTORY_IMPORTS = ("numpy", "pcbnew")
 INVENTORY_PROBE = (
     "import importlib.metadata, importlib.util, json, os, shutil; "
@@ -386,7 +438,7 @@ INVENTORY_PROBE = (
     "lower = {m.lower() for m in dists}; "
     "absent = []; "
     "absent.append('java') if shutil.which('java') is None else None; "
-    "absent.append('freerouting') if shutil.which('freerouting') is None else None; "
+    "absent.append('freerouting') if shutil.which('freerouting-cli') is None and shutil.which('freerouting') is None else None; "
     "absent.append('kicad-skip') if 'kicad-skip' not in lower and importlib.util.find_spec('skip') is None else None; "
     "absent.append('skidl') if 'skidl' not in lower and importlib.util.find_spec('skidl') is None else None; "
     "absent.append('stock-3d-models') if not (os.path.isdir('/usr/share/kicad/3dmodels') and os.listdir('/usr/share/kicad/3dmodels')) else None; "
@@ -867,12 +919,13 @@ def cmd_init(args) -> int:
     if img_id is None:
         raise Refusal("runtime.image_missing", f"The image {image} is not present. Build it (references/runtime.md).",
                       INVOCATION)
-    measured = measure_tools(image, tools=("kicad-cli", "ngspice"))
+    measured = measure_tools(image, tools=("kicad-cli", "ngspice", "freerouting"))
     kicad_ver = measured["kicad-cli"]["version"]
     if not kicad_ver:
         raise Refusal("runtime.tool_missing", f"Cannot measure kicad-cli in {image}.", TOOL)
     ngspice_raw = measured["ngspice"]["version"]
     ngspice_ver = ngspice_raw.split("-")[-1] if ngspice_raw else None
+    freerouting_ver = measured.get("freerouting", {}).get("version")
     py_ver = measure_python_version(image)
     if not py_ver:
         raise Refusal("runtime.tool_missing", f"Cannot measure Python in {image}.", TOOL)
@@ -933,7 +986,12 @@ def cmd_init(args) -> int:
         "kibot": {"used": False},
         "kiauto": {"used": False},
         "skidl": {"used": False},
-        "freerouting": {"used": False},
+        "freerouting": {
+            "used": True,
+            "version": freerouting_ver,
+            "source_url": f"https://github.com/freerouting/freerouting/releases/tag/v{freerouting_ver}",
+            "license": "GPL-3.0-only",
+        } if freerouting_ver else {"used": False},
     }
     toolchain_lock = {
         "schema_id": "cad-skills/toolchain-lock",
@@ -1791,6 +1849,182 @@ def cmd_place(args) -> int:
     return OK
 
 
+def _is_locked_routing(node: list) -> bool:
+    lk = sexp.child(node, "locked")
+    return lk is not None and (len(lk) == 1 or str(lk[1]) != "no")
+
+
+def _canon_locked_routing(node: list) -> str:
+    """Canonical representation of a locked segment, arc or via independent of child ordering."""
+    tag = str(node[0])
+    children = []
+    for c in node[1:]:
+        if isinstance(c, list) and c and str(c[0]) == "locked":
+            children.append(json.dumps(["locked", "yes"]))
+        else:
+            children.append(json.dumps(c))
+    children.sort()
+    return json.dumps([tag, children])
+
+
+def verify_route_board(prior_text: str, after_text: str) -> None:
+    """Whole-board structural verification for pcb.py route.
+
+    Only unlocked tracks (segment, arc) and vias may change. Footprints, nets, zones, board setup,
+    graphics and every locked track or via must stay identical.
+    """
+    b_tree = sexp.parse(prior_text)
+    a_tree = sexp.parse(after_text)
+    if not b_tree or not a_tree or str(b_tree[0]) != "kicad_pcb" or str(a_tree[0]) != "kicad_pcb":
+        raise Refusal("route.unexpected_change", "The board is not a kicad_pcb tree.", VIOLATION)
+
+    def split_nodes(tree: list):
+        fixed, locked = [], []
+        for node in tree[1:]:
+            if isinstance(node, list) and node and str(node[0]) in ("segment", "arc", "via"):
+                if _is_locked_routing(node):
+                    locked.append(_canon_locked_routing(node))
+                continue
+            fixed.append(node)
+        locked.sort()
+        return fixed, locked
+
+    b_fixed, b_locked = split_nodes(b_tree)
+    a_fixed, a_locked = split_nodes(a_tree)
+    if json.dumps(b_fixed) != json.dumps(a_fixed):
+        raise Refusal("route.unexpected_change",
+                      "Routing changed a footprint, zone, net, board setup or board graphic. Nothing is published.",
+                      VIOLATION)
+    if b_locked != a_locked:
+        raise Refusal("route.locked_changed",
+                      "Routing altered, unlocked, added or removed a locked trace or via. Nothing is published.",
+                      VIOLATION)
+
+
+def cmd_route(args) -> int:
+    project = project_arg(args.project)
+    if args.max_passes < 1 or args.timeout < 1:
+        raise Refusal("route.args_invalid", "--max-passes and --timeout must be positive integers.", INVOCATION)
+    with PIO.project_lock(project, "route"):
+        lock = load_record(project, "toolchain.lock.json")
+        if select_runtime(lock, getattr(args, "runtime", None)) == "native":
+            raise Refusal("route.container_only",
+                          "pcb.py route runs only in the container runtime so Freerouting runs with --network none.",
+                          INVOCATION)
+        image = container_image(project, args.image, getattr(args, "runtime", None), "route")
+        stage, closure = stage_snapshot(project, "route")
+        worker = stage / "worker"
+        worker.mkdir()
+        shutil.copyfile(HERE / "route_board.py", worker / "route_board.py")
+        argv = ["uv", "run", "--no-project", "--no-config", "--offline", "--python", "/usr/bin/python3",
+                "python", "/worker/route_board.py", "/work/" + BOARD, str(args.max_passes), str(args.timeout)]
+        try:
+            proc = subprocess.run(container_argv(image, stage, argv, worker=worker),
+                                  capture_output=True, text=True, timeout=args.timeout + 60)
+        except subprocess.TimeoutExpired:
+            raise Refusal("route.timeout",
+                          f"Routing did not finish within {args.timeout} s. The input board is unchanged.", VIOLATION)
+        (stage / "route.stdout").write_text(proc.stdout)
+        (stage / "route.stderr").write_text(proc.stderr)
+        lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        payload = {}
+        if lines:
+            try:
+                payload = json.loads(lines[-1])
+            except ValueError:
+                payload = {}
+        if proc.returncode == 2:
+            raise Refusal(payload.get("code", "route.args_invalid"),
+                          payload.get("message", proc.stderr.strip() or "Routing refused."), INVOCATION)
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            code = payload.get("code", "tool.route_failed" if proc.returncode == 3 else "route.failed")
+            status = TOOL if proc.returncode == 3 or code.startswith(("tool.", "runtime.")) else VIOLATION
+            raise Refusal(code, payload.get("message", f"Routing failed (exit {proc.returncode})."), status)
+        live = require_file(project, BOARD).read_bytes()
+        new_bytes = (stage / BOARD).read_bytes()
+        try:
+            before_snap = IDN.snapshot_text(live.decode("utf-8"))
+            after_snap = IDN.snapshot_text(new_bytes.decode("utf-8"))
+        except IDN.Unparsed as err:
+            raise Refusal("identity.unparsed", str(err), TOOL)
+        diffs = IDN.differences(before_snap, after_snap)
+        non_routing = [d for d in diffs if d.get("class") not in ("segment", "arc", "via")]
+        if non_routing:
+            raise Refusal("route.unexpected_change",
+                          f"Routing changed non-routing identities: {non_routing}", VIOLATION)
+        verify_route_board(live.decode("utf-8"), new_bytes.decode("utf-8"))
+        # Measure completeness on the staged board with unconnected_items forced to error and exclusions cleared.
+        staged_pro = stage / PROJECT_FILE
+        try:
+            pro_data = json.loads(staged_pro.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as err:
+            raise Refusal("tool.route_drc_failed", f"Cannot parse staged {PROJECT_FILE}: {err}", TOOL)
+        if not isinstance(pro_data, dict):
+            raise Refusal("tool.route_drc_failed", f"Staged {PROJECT_FILE} is not a JSON object.", TOOL)
+        board_cfg = pro_data.setdefault("board", {})
+        ds_cfg = board_cfg.setdefault("design_settings", {})
+        sev_cfg = ds_cfg.setdefault("rule_severities", {})
+        sev_cfg["unconnected_items"] = "error"
+        ds_cfg["drc_exclusions"] = []
+        staged_pro.write_text(json.dumps(pro_data, indent=2) + "\n", encoding="utf-8")
+
+        drc_out = stage / "route-drc.json"
+        drc_argv = ["kicad-cli", "pcb", "drc", "--schematic-parity", "--refill-zones",
+                    "--format", "json", "--output", "/work/route-drc.json", "/work/" + BOARD]
+        drc_exit = run_in_container(image, stage, drc_argv, stage / "route-drc")
+        if drc_exit not in (0, 5) or not drc_out.is_file():
+            raise Refusal("tool.route_drc_failed",
+                          f"DRC completeness check failed (exit {drc_exit}).", TOOL)
+        if (stage / BOARD).read_bytes() != new_bytes:
+            raise Refusal("route.unexpected_change", "DRC completeness check modified the staged board.", TOOL)
+        try:
+            drc_report = json.loads(drc_out.read_text(encoding="utf-8"))
+        except ValueError as err:
+            raise Refusal("tool.route_drc_failed", f"DRC completeness report is not JSON: {err}", TOOL)
+        if not isinstance(drc_report, dict) or not isinstance(drc_report.get("unconnected_items"), list):
+            raise Refusal("tool.route_drc_failed",
+                          "DRC completeness report has no valid unconnected_items list.", TOOL)
+        unconnected = drc_report["unconnected_items"]
+        if unconnected:
+            raise Refusal("route.incomplete",
+                          f"Routing left {len(unconnected)} unconnected items. The input board is unchanged.", VIOLATION)
+        if current_closure(project, "route") != closure:
+            raise Refusal("pcb.source_changed", "A source changed during routing. Nothing is published.", VIOLATION)
+        raw_diffs = []
+        for d in diffs:
+            entry = {k: v for k, v in d.items() if v is not None}
+            if entry.get("field"):
+                entry["before"] = json.loads(entry["before"])
+                entry["after"] = json.loads(entry["after"])
+            raw_diffs.append(entry)
+        expect_bytes = (json.dumps({"differences": raw_diffs}, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        if new_bytes == live:
+            expect_path = PIO.confine(project, "out/reports/route.expect.json")
+            if not expect_path.exists():
+                write_bytes(project, "out/reports/route.expect.json", expect_bytes)
+            print("route: unchanged (0 unconnected items); run pcb.py drc --refill-zones next")
+            return OK
+        history = PIO.confine(project, f"out/history/boards/{sha(live)}.kicad_pcb")
+        history.parent.mkdir(parents=True, exist_ok=True)
+        if not history.exists():
+            with open(history, "xb") as handle:
+                handle.write(live)
+        if require_file(project, BOARD).read_bytes() != live:
+            raise Refusal("board.changed_during_op", "The live board changed during routing.", VIOLATION)
+        write_bytes(project, "out/reports/route.expect.json", expect_bytes)
+        write_bytes(project, BOARD, new_bytes)
+        record_board_change(project, "route", live, new_bytes, expect_bytes)
+        closure = current_closure(project, "route")
+        body = {"status": "pass", "exit_code": OK, "tool_exit": payload.get("freerouting_exit", 0),
+                "findings": [], "waived": [], "unwaived": [],
+                "ses_bytes": payload.get("ses_bytes", 0), "unconnected": 0}
+        publish_report(project, "route", json.dumps(payload, sort_keys=True).encode("utf-8"),
+                       {"max_passes": args.max_passes, "timeout": args.timeout}, closure, image,
+                       payload.get("freerouting_exit", 0), body, tool_versions_of(image, "route"))
+    print(f"route: pass (ses {payload.get('ses_bytes', 0)} bytes, unconnected 0); run pcb.py drc --refill-zones next")
+    return OK
+
+
 def cmd_settings(args) -> int:
     project = project_arg(args.project)
     text = require_file(project, BOARD).read_text(encoding="utf-8")
@@ -1895,7 +2129,10 @@ def export_problems(project: Path) -> list[tuple[str, str]]:
 
 
 # Image IDs on which the gui adapter was measured. A new image is not certified by its version alone.
-GUI_IMAGE_IDS = {"b2731833711a1df0d955038c10582f1893d27743df5d9fcd52e107cb35892a5f"}
+GUI_IMAGE_IDS = {
+    "b2731833711a1df0d955038c10582f1893d27743df5d9fcd52e107cb35892a5f",
+    "171251078c4d61f367af362b1f0b2845a4487d92ec39bc3816650d5a190c3b57",
+}
 
 
 def gui_preflight(image: str) -> None:
@@ -2604,7 +2841,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("init", help="make the project records for an existing KiCad board")
     p.add_argument("--project", default=".", help="the project directory (default: the current directory)")
     p.add_argument("--supplier-profile", required=True, help="the supplier profile YAML file to validate and copy")
-    p.add_argument("--image", default=None, help="the runtime image (default: localhost/cad-skills-pcb:b6)")
+    p.add_argument("--image", default=None, help="the runtime image (default: localhost/cad-skills-pcb:b7)")
     p.add_argument("--dry-run", action="store_true", help="print the files to write and write nothing")
     p.set_defaults(func=cmd_init)
     p = sub.add_parser("check", help="examine the records and the stored results")
@@ -2629,6 +2866,11 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.add_argument("--table", required=True, help="YAML table with ref, x, y, rotation and side")
     p.set_defaults(func=cmd_place)
+    p = sub.add_parser("route", help="route the board with Freerouting and check whole-board invariants")
+    common(p)
+    p.add_argument("--max-passes", type=int, default=20, help="maximum Freerouting passes (default: 20)")
+    p.add_argument("--timeout", type=int, default=300, help="maximum routing time in seconds (default: 300)")
+    p.set_defaults(func=cmd_route)
     p = sub.add_parser("export", help="write the neutral exports and run their checks")
     common(p)
     p.add_argument("--dest", default=None, help="a new destination inside the project (default: out/export/)")
@@ -2645,7 +2887,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("mechanical", help="B11 mechanical fit: contract checks, export, fit and release")
     p.add_argument("action", choices=["check", "readiness", "export", "fit", "release"])
     p.add_argument("path", type=Path, help="the fixture directory (check) or the project (other actions)")
-    p.add_argument("--image", default=None, help="export only: the local image reference (optional)")
+    p.add_argument("--image", default=None, help="export only: the local base image reference (optional)")
+    p.add_argument("--with-models", action="store_true", help="export only: also write assembly.step with 3D models")
+    p.add_argument("--models-image", default=None, help="export --with-models only: the 3D models image reference")
     p.set_defaults(func=cmd_mechanical)
     p = sub.add_parser("update", help="update the board from the schematic (manual handoff or gui adapter)")
     common(p)
@@ -2671,6 +2915,10 @@ def cmd_mechanical(args) -> int:
         argv = [args.action, "--project", str(args.path)]
         if args.action == "export" and args.image:
             argv += ["--image", args.image]
+        if args.action == "export" and getattr(args, "with_models", False):
+            argv.append("--with-models")
+        if args.action == "export" and getattr(args, "models_image", None):
+            argv += ["--models-image", args.models_image]
     proc = subprocess.run(["uv", "run", module, *argv])
     return proc.returncode
 
