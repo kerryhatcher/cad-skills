@@ -22,8 +22,8 @@ Use [private vulnerability reporting](https://github.com/kerryhatcher/cad-skills
 
 | Version | Supported |
 |---|---|
-| 1.5.x | Yes |
-| Earlier than 1.5.0 | No |
+| 1.6.x | Yes |
+| Earlier than 1.6.0 | No |
 
 ## Disclosure
 

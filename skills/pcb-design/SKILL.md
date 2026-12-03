@@ -2,7 +2,7 @@
 name: pcb-design
 description: Edit a KiCad 10 board project with native schematic edits, check it with ERC, DRC, simulation and export checks, and prepare a neutral manufacturing export. Use for RC and small bare-board designs. Not for SKiDL circuits.
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # pcb-design

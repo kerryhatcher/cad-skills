@@ -6,6 +6,20 @@ The version is the version of the `cad-skills` plugin.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-02
+
+### Added
+
+- `pcb-design` 1.5.0: Add the `--models-image REF` option to `mechanical export`. The option selects the image for the separate `assembly.step` export (or reads `models_image_ref` from `export-settings.json`).
+- `pcb-design` 1.5.0: Capture and hash each existing `${KIPRJMOD}` 3D model file in `mechanical.py`. A change to or removal of a model file makes the export, fit and release stale (`stale.input`).
+
+### Changed
+
+- `pcb-design` 1.5.0: Keep `board.step` board-only. Export the assembly with models as a separate `assembly.step` in the `b7-models` image, so the `fit` comparisons `C01` to `C12` run on the substrate solid.
+- `pcb-design` 1.5.0: Resolve relative project paths in `pcb.py`. Examine un-normalized model paths before staging and refuse parent traversal.
+- `pcb-design` 1.5.0 and `pcb-fab-package`: Update the runtime `Containerfile` files for the Stage D review findings.
+- `pcb-design` 1.5.0: Update `mechanical-fit.md`, `placement-routing.md` and `runtime.md` to match.
+
 ## [1.5.0] - 2026-12-02
 
 ### Added
