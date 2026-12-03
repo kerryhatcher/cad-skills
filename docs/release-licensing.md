@@ -100,7 +100,8 @@ Components of the two images, measured where stated:
 | KiBot 1.9.1 (in the image) | AGPL-3.0, from the pinned upstream `LICENSE` at tag `v1.9.1`: SHA-256 `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0` (fetched and hashed 2026-11-15). The installed metadata `kibot-1.9.1.egg-info/PKG-INFO` reads GPL-3.0. That metadata is stale and is kept as a recorded conflict | `https://raw.githubusercontent.com/INTI-CMNB/KiBot/v1.9.1/LICENSE` |
 | KiAuto 2.3.10 (in the image) | Apache-2.0 (package metadata). The Debian `copyright` file also lists Expat for some files (measured: one match) | `kiauto-2.3.10.egg-info/PKG-INFO` and `/usr/share/doc/kiauto/copyright` |
 | ngspice 44.2+ds-1 (Debian package) | BSD-3-clause. Documentation parts also carry CC-BY-SA-4.0 and public-domain terms. `doc/config/*` is GPL-2+ (Pi) | `/usr/share/doc/ngspice/copyright` in the image |
-| KiCad libraries (in the image) | CC-BY-SA 4.0 with the design exception (section 2) | `kicad.org/libraries/license/` |
+| Freerouting CLI 2.6.0 (`freerouting-cli-2.6.0-linux-x64.tar.gz`, SHA-256 `dafccebde17577c6752e755eaba40504a6b37df03842b57be8b1bc9d17132445`, local image build only) | GPL-3.0 | `https://github.com/freerouting/freerouting/releases/tag/v2.6.0`. Not distributed in the skill package |
+| KiCad libraries (in the image) and optional `kicad-packages3d` `10.0.4~ubuntu25.10.1` (`models` target only) | CC-BY-SA 4.0 with the design exception (section 2) | `kicad.org/libraries/license/`. Not distributed in the skill package |
 
 The image labels state only a description and a maintainer. The labels do not state the license of the complete image. The image-level license is unmeasured (O2).
 

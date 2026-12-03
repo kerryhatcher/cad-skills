@@ -1,6 +1,22 @@
 # Fixed build recipe for the pcb-design runtime. No SKiDL package is installed.
-# Base images are pinned by digest. The build needs the network for apt only.
+# Base images are pinned by digest. The build needs the network for apt and the pinned Freerouting archive.
+# Default target builds localhost/cad-skills-pcb:b7 (without stock 3D models).
+# Pass --target models to build the optional localhost/cad-skills-pcb:b7-models image.
 FROM ghcr.io/astral-sh/uv@sha256:e85be844203885286c60ffad8a858d48afb6c5a5c237ca0e67f12e74b8f174b1 AS uv
-FROM ghcr.io/inti-cmnb/kicad10_auto_full@sha256:96e75f885b15617c6b38aef11db7856a93f4367cab7a0b6c2b30465557619330
+
+FROM ghcr.io/inti-cmnb/kicad10_auto_full@sha256:96e75f885b15617c6b38aef11db7856a93f4367cab7a0b6c2b30465557619330 AS base
 COPY --from=uv /uv /usr/local/bin/uv
 RUN apt-get update && apt-get install -y --no-install-recommends ngspice=44.2+ds-1 && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL -o /tmp/freerouting-cli.tar.gz \
+      https://github.com/freerouting/freerouting/releases/download/v2.6.0/freerouting-cli-2.6.0-linux-x64.tar.gz \
+ && echo "dafccebde17577c6752e755eaba40504a6b37df03842b57be8b1bc9d17132445  /tmp/freerouting-cli.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/freerouting-cli.tar.gz -C /usr/local/bin freerouting-cli \
+ && chmod 0755 /usr/local/bin/freerouting-cli \
+ && rm -f /tmp/freerouting-cli.tar.gz
+
+FROM base AS models
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends kicad-packages3d=10.0.4~ubuntu25.10.1 \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM base AS runtime

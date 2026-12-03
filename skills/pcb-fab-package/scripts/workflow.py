@@ -34,7 +34,7 @@ import review  # noqa: E402
 import semantics  # noqa: E402
 import project_io as PIO  # noqa: E402
 
-IMAGE = "localhost/cad-skills-pcb:b6"
+IMAGE = "localhost/cad-skills-pcb:b7"
 SCHEMAS = HERE.parent / "contracts" / "schemas"
 EXIT_OK, EXIT_FAIL, EXIT_UNSUPPORTED, EXIT_TOOL = 0, 1, 2, 3
 RULE_CONSTRAINT = {"min_trace": "track_width", "min_space": "clearance", "min_annular_ring": "annular_width",
