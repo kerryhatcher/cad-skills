@@ -53,7 +53,7 @@ Run these commands from the skill directory. `DIR` is the fixture directory:
 uv run templates/mech-fit-a/make_fixture.py --out DIR
 uv run scripts/pcb.py mechanical check DIR
 uv run scripts/pcb.py mechanical readiness DIR
-uv run scripts/pcb.py mechanical export DIR [--image REF] [--with-models]
+uv run scripts/pcb.py mechanical export DIR [--image REF] [--with-models] [--models-image REF]
 uv run scripts/pcb.py mechanical fit DIR
 uv run scripts/pcb.py mechanical release DIR
 ```

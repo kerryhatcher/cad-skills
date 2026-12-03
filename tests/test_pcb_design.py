@@ -1730,13 +1730,22 @@ def test_route_freerouting_locked_traces_and_failures() -> None:
         except pcb.Refusal as err:
             assert err.code == "route.locked_changed" and err.status == 1, (label, err.code, err.status)
 
-    # CLI validation rejects non-positive --max-passes / --timeout before container launch.
+    # CLI validation rejects non-positive --max-passes / --timeout and native execution before container launch.
     with tempfile.TemporaryDirectory(prefix="pcb-route-") as tmp:
         project = fresh_project(Path(tmp))
         bad_mp = run_pcb(project, "route", "--max-passes", "0")
         assert bad_mp.returncode == 2 and "route.args_invalid" in bad_mp.stderr, bad_mp.stderr
         bad_to = run_pcb(project, "route", "--timeout", "0")
         assert bad_to.returncode == 2 and "route.args_invalid" in bad_to.stderr, bad_to.stderr
+
+        native_proj = fresh_project(Path(tmp), name="native-route")
+        lock_p = native_proj / "toolchain.lock.json"
+        lock_doc = json.loads(lock_p.read_text(encoding="utf-8"))
+        lock_doc["execution"] = "native"
+        lock_doc.pop("container", None)
+        lock_p.write_text(json.dumps(lock_doc, indent=2) + "\n", encoding="utf-8")
+        nat_proc = run_pcb(native_proj, "route")
+        assert nat_proc.returncode == 2 and "route.container_only" in nat_proc.stderr, nat_proc.stderr
 
         if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
             print("  skip image portion of test_route_freerouting_locked_traces_and_failures (image absent)")
@@ -1759,16 +1768,22 @@ def test_route_freerouting_locked_traces_and_failures() -> None:
         assert drc_raw.get("unconnected_items") == [], drc_raw.get("unconnected_items")
         assert drc_raw.get("schematic_parity") == [], drc_raw.get("schematic_parity")
 
-        # Incomplete route refusal keeps the live input board unchanged.
+        # Incomplete route refusal keeps the live input board unchanged even when project sets unconnected_items=ignore.
         inc_proj = fresh_project(Path(tmp), name="incomplete")
         inc_pcb = inc_proj / "kicad/board.kicad_pcb"
+        inc_pro = inc_proj / "kicad/board.kicad_pro"
+        pro_doc = json.loads(inc_pro.read_text(encoding="utf-8"))
+        pro_doc.setdefault("board", {}).setdefault("design_settings", {}).setdefault("rule_severities", {})["unconnected_items"] = "ignore"
+        inc_pro.write_text(json.dumps(pro_doc, indent=2) + "\n", encoding="utf-8")
+        inc_pro_before = inc_pro.read_bytes()
         # Move R1 outside the board outline so Freerouting cannot connect its pads.
         inc_text = prior_text.replace("(at 115 106)", "(at 200 200)", 1)
         inc_pcb.write_text(inc_text, encoding="utf-8")
         inc_before = inc_pcb.read_bytes()
         inc_proc = run_pcb(inc_proj, "route", "--max-passes", "5", "--timeout", "60")
-        assert inc_proc.returncode == 1 and ("route.incomplete" in inc_proc.stderr or "route.ses_failed" in inc_proc.stderr), inc_proc.stderr
+        assert inc_proc.returncode == 1 and "route.incomplete" in inc_proc.stderr, inc_proc.stderr
         assert inc_pcb.read_bytes() == inc_before
+        assert inc_pro.read_bytes() == inc_pro_before
 
 
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]

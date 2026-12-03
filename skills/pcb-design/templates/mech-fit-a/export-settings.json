@@ -34,6 +34,8 @@
   },
   "image_id": "171251078c4d61f367af362b1f0b2845a4487d92ec39bc3816650d5a190c3b57",
   "image_ref": "localhost/cad-skills-pcb:b7",
+  "models_image_id": "eb52cbf1d7c2587da47c76bae6eb04e1767408ee55a5da04f1253b4a7c7bfaaf",
+  "models_image_ref": "localhost/cad-skills-pcb:b7-models",
   "record": "mech-export-settings/1",
   "step_board": {
     "command": "kicad-cli pcb export step",

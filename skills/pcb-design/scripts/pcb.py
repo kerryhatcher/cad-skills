@@ -1896,6 +1896,11 @@ def cmd_route(args) -> int:
     if args.max_passes < 1 or args.timeout < 1:
         raise Refusal("route.args_invalid", "--max-passes and --timeout must be positive integers.", INVOCATION)
     with PIO.project_lock(project, "route"):
+        lock = load_record(project, "toolchain.lock.json")
+        if select_runtime(lock, getattr(args, "runtime", None)) == "native":
+            raise Refusal("route.container_only",
+                          "pcb.py route runs only in the container runtime so Freerouting runs with --network none.",
+                          INVOCATION)
         image = container_image(project, args.image, getattr(args, "runtime", None), "route")
         stage, closure = stage_snapshot(project, "route")
         worker = stage / "worker"
@@ -1938,21 +1943,38 @@ def cmd_route(args) -> int:
             raise Refusal("route.unexpected_change",
                           f"Routing changed non-routing identities: {non_routing}", VIOLATION)
         verify_route_board(live.decode("utf-8"), new_bytes.decode("utf-8"))
-        # Measure completeness on the staged board without modifying the staged board file.
+        # Measure completeness on the staged board with unconnected_items forced to error and exclusions cleared.
+        staged_pro = stage / PROJECT_FILE
+        try:
+            pro_data = json.loads(staged_pro.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as err:
+            raise Refusal("tool.route_drc_failed", f"Cannot parse staged {PROJECT_FILE}: {err}", TOOL)
+        if not isinstance(pro_data, dict):
+            raise Refusal("tool.route_drc_failed", f"Staged {PROJECT_FILE} is not a JSON object.", TOOL)
+        board_cfg = pro_data.setdefault("board", {})
+        ds_cfg = board_cfg.setdefault("design_settings", {})
+        sev_cfg = ds_cfg.setdefault("rule_severities", {})
+        sev_cfg["unconnected_items"] = "error"
+        ds_cfg["drc_exclusions"] = []
+        staged_pro.write_text(json.dumps(pro_data, indent=2) + "\n", encoding="utf-8")
+
         drc_out = stage / "route-drc.json"
         drc_argv = ["kicad-cli", "pcb", "drc", "--schematic-parity", "--refill-zones",
                     "--format", "json", "--output", "/work/route-drc.json", "/work/" + BOARD]
         drc_exit = run_in_container(image, stage, drc_argv, stage / "route-drc")
-        if not drc_out.is_file():
+        if drc_exit not in (0, 5) or not drc_out.is_file():
             raise Refusal("tool.route_drc_failed",
-                          f"DRC completeness check produced no report (exit {drc_exit}).", TOOL)
+                          f"DRC completeness check failed (exit {drc_exit}).", TOOL)
         if (stage / BOARD).read_bytes() != new_bytes:
             raise Refusal("route.unexpected_change", "DRC completeness check modified the staged board.", TOOL)
         try:
             drc_report = json.loads(drc_out.read_text(encoding="utf-8"))
         except ValueError as err:
             raise Refusal("tool.route_drc_failed", f"DRC completeness report is not JSON: {err}", TOOL)
-        unconnected = drc_report.get("unconnected_items", [])
+        if not isinstance(drc_report, dict) or not isinstance(drc_report.get("unconnected_items"), list):
+            raise Refusal("tool.route_drc_failed",
+                          "DRC completeness report has no valid unconnected_items list.", TOOL)
+        unconnected = drc_report["unconnected_items"]
         if unconnected:
             raise Refusal("route.incomplete",
                           f"Routing left {len(unconnected)} unconnected items. The input board is unchanged.", VIOLATION)
@@ -2855,8 +2877,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("mechanical", help="B11 mechanical fit: contract checks, export, fit and release")
     p.add_argument("action", choices=["check", "readiness", "export", "fit", "release"])
     p.add_argument("path", type=Path, help="the fixture directory (check) or the project (other actions)")
-    p.add_argument("--image", default=None, help="export only: the local image reference (optional)")
-    p.add_argument("--with-models", action="store_true", help="export only: include 3D models in STEP export")
+    p.add_argument("--image", default=None, help="export only: the local base image reference (optional)")
+    p.add_argument("--with-models", action="store_true", help="export only: also write assembly.step with 3D models")
+    p.add_argument("--models-image", default=None, help="export --with-models only: the 3D models image reference")
     p.set_defaults(func=cmd_mechanical)
     p = sub.add_parser("update", help="update the board from the schematic (manual handoff or gui adapter)")
     common(p)
@@ -2884,6 +2907,8 @@ def cmd_mechanical(args) -> int:
             argv += ["--image", args.image]
         if args.action == "export" and getattr(args, "with_models", False):
             argv.append("--with-models")
+        if args.action == "export" and getattr(args, "models_image", None):
+            argv += ["--models-image", args.models_image]
     proc = subprocess.run(["uv", "run", module, *argv])
     return proc.returncode
 

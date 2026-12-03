@@ -538,13 +538,13 @@ class ResidualCorrectionTests(unittest.TestCase):
         self.assertFalse((self.root / M.RELEASE).exists())
 
     def test_missing_models_mark_export_assembly_incomplete_and_block_fit(self):
-        """Missing 3D models in kicad-cli STEP output produce findings, exit 1 and block fit."""
+        """Missing 3D models in assembly STEP output produce findings, exit 1 and block fit while keeping board.step."""
         sample = (
             "Could not add 3D model for R1.\n"
             "File not found: ${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step\n"
             "Could not add 3D model for U1.\n"
             "File not found: ${KIPRJMOD}/models/u1.step\n"
-            "STEP file 'out/board.step' created.\n"
+            "STEP file 'out/assembly.step' created.\n"
         )
         parsed = M.parse_missing_models(sample)
         self.assertEqual([p["ref"] for p in parsed], ["R1", "U1"])
@@ -553,18 +553,26 @@ class ResidualCorrectionTests(unittest.TestCase):
 
         settings = read_json(self.root / "export-settings.json")
         original_image, original_run = M._image_id, M._run_kicad
+        seen_images = {}
 
-        def fake_image(_ref):
-            return settings["image_id"]
+        def fake_image(ref):
+            return settings["models_image_id"] if "models" in ref else settings["image_id"]
 
-        def fake_run(stage, _image_id, args):
+        def fake_run(stage, image_id, args):
             (stage / "out" / "drill").mkdir(parents=True, exist_ok=True)
-            if args[2] == "step":
-                (stage / "out" / "board.step").write_bytes(b"STEP fake\n")
+            if args[2] == "step" and "out/assembly.step" in args:
+                seen_images["assembly"] = image_id
+                (stage / "out" / "assembly.step").write_bytes(b"STEP assembly\n")
                 return 0, sample
+            if args[2] == "step":
+                seen_images["step"] = image_id
+                (stage / "out" / "board.step").write_bytes(b"STEP board\n")
+                return 0, ""
             if args[2] == "dxf":
+                seen_images["dxf"] = image_id
                 (stage / "out" / "outline.dxf").write_bytes(b"DXF fake\n")
                 return 0, ""
+            seen_images["drill"] = image_id
             (stage / "out" / "drill" / "board-PTH.drl").write_bytes(b"PTH fake\n")
             (stage / "out" / "drill" / "board-NPTH.drl").write_bytes(b"NPTH fake\n")
             return 0, ""
@@ -579,26 +587,103 @@ class ResidualCorrectionTests(unittest.TestCase):
             M._image_id = original_image
             M._run_kicad = original_run
         self.assertEqual(code, 1)
+        self.assertEqual(seen_images["step"], settings["image_id"])
+        self.assertEqual(seen_images["dxf"], settings["image_id"])
+        self.assertEqual(seen_images["drill"], settings["image_id"])
+        self.assertEqual(seen_images["assembly"], settings["models_image_id"])
         self.assertIn("model.missing: R1:", err_buf.getvalue())
         self.assertIn("model.missing: U1:", err_buf.getvalue())
         exp_rec = read_json(self.root / "out" / "mechanical" / "export" / "export.json")
         self.assertEqual(exp_rec["assembly_status"], "assembly_incomplete")
+        self.assertEqual(exp_rec["assembly"]["path"], "out/mechanical/export/assembly.step")
         self.assertEqual([m["ref"] for m in exp_rec["missing_models"]], ["R1", "U1"])
         with self.assertRaises(M.MechError) as ctx:
             M.run_fit(self.root)
         self.assertEqual(ctx.exception.code, "export.assembly_incomplete")
 
-    def test_stage_project_models_copies_kiprjmod_and_refuses_escape(self):
+    def test_model_capture_hashing_staleness_and_escape(self):
+        """Project-local 3D models enter capture(), stage from captured bytes, detect staleness, and refuse escapes."""
         models_dir = self.root / "models"
         models_dir.mkdir()
-        (models_dir / "body.step").write_bytes(b"STEP\n")
+        body = models_dir / "body.step"
+        body.write_bytes(b"STEP v1\n")
+        board_p = self.root / "board.kicad_pcb"
+        orig_board = board_p.read_text(encoding="utf-8")
+        # Attach a project-local model to the first footprint in the fixture board.
+        idx = orig_board.index("(pad ")
+        board_p.write_text(orig_board[:idx] + '(model "${KIPRJMOD}/models/body.step")\n    ' + orig_board[idx:],
+                           encoding="utf-8")
+        cap1 = M.capture(self.root)
+        self.assertIn("models/body.step", cap1)
         stage = self.root / "out" / "staging" / "model-test"
         stage.mkdir(parents=True)
-        M._stage_project_models(self.root, stage, b'(model "${KIPRJMOD}/models/body.step")\n')
-        self.assertTrue((stage / "models" / "body.step").is_file())
+        M._stage_captured_models(stage, cap1)
+        self.assertEqual((stage / "models" / "body.step").read_bytes(), b"STEP v1\n")
+
+        # Modifying the model file triggers stale.input.
+        body.write_bytes(b"STEP v2\n")
+        stale_mod = M.first_stale(M.inputs_record(cap1), M.capture(self.root))
+        self.assertIsNotNone(stale_mod)
+        self.assertEqual(stale_mod["input"], "models/body.step")
+
+        # Removing the model file also triggers stale.input.
+        body.unlink()
+        stale_del = M.first_stale(M.inputs_record(cap1), M.capture(self.root))
+        self.assertIsNotNone(stale_del)
+        self.assertEqual(stale_del["input"], "models/body.step")
+
+        # Escaping model path is refused with model.path_escape.
+        board_p.write_text(orig_board[:idx] + '(model "${KIPRJMOD}/../../escape.step")\n    ' + orig_board[idx:],
+                           encoding="utf-8")
         with self.assertRaises(M.MechError) as ctx:
-            M._stage_project_models(self.root, stage, b'(model "${KIPRJMOD}/../../escape.step")\n')
+            M.capture(self.root)
         self.assertEqual(ctx.exception.code, "model.path_escape")
+
+    def test_with_models_export_and_fit_on_b7_models(self):
+        """Documented --with-models command exports board.step (base b7) and assembly.step (b7-models) and passes fit."""
+        import subprocess
+        for tag in ("localhost/cad-skills-pcb:b7", "localhost/cad-skills-pcb:b7-models"):
+            if subprocess.run(["podman", "image", "exists", tag], capture_output=True).returncode != 0:
+                self.skipTest(f"local image {tag} not present")
+        import cadquery as cq
+        models_dir = self.root / "models"
+        models_dir.mkdir()
+        box = cq.Workplane("XY").box(2.0, 2.0, 2.0, centered=(True, True, False))
+        cq.exporters.export(box, str(models_dir / "local_box.step"))
+        board_p = self.root / "board.kicad_pcb"
+        orig_board = board_p.read_text(encoding="utf-8")
+        idx = orig_board.index("(pad ")
+        board_p.write_text(
+            orig_board[:idx]
+            + '(model "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step")\n    '
+            + '(model "${KIPRJMOD}/models/local_box.step")\n    '
+            + orig_board[idx:],
+            encoding="utf-8",
+        )
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            exp_code = M.main(["export", "--project", str(self.root), "--with-models",
+                               "--models-image", "localhost/cad-skills-pcb:b7-models"])
+        self.assertEqual(exp_code, 0, err_buf.getvalue())
+        exp_rec = read_json(self.root / "out" / "mechanical" / "export" / "export.json")
+        self.assertEqual(exp_rec["assembly_status"], "complete")
+        self.assertEqual(exp_rec["missing_models"], [])
+        self.assertIn("models/local_box.step", exp_rec["inputs"])
+        asm_solids = cq.importers.importStep(str(self.root / "out" / "mechanical" / "export" / "assembly.step")).solids().vals()
+        self.assertGreaterEqual(len(asm_solids), 3)
+
+        # Fit still passes because board.step stayed board-only!
+        out_fit, err_fit = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_fit), contextlib.redirect_stderr(err_fit):
+            fit_code = M.main(["fit", "--project", str(self.root)])
+        self.assertEqual(fit_code, 0, err_fit.getvalue() + out_fit.getvalue())
+
+        # Removing the local model makes fit refuse with stale.input!
+        (models_dir / "local_box.step").unlink()
+        with self.assertRaises(M.MechError) as ctx:
+            M.run_fit(self.root)
+        self.assertEqual(ctx.exception.code, "stale.input")
+        self.assertEqual(ctx.exception.message.split()[0], "models/local_box.step")
 
 
 class PcbForwardingTests(unittest.TestCase):

@@ -567,6 +567,12 @@ technical_nouns:
   - word: "fiducial"
   - word: "footprint"
   - word: "Freerouting"
+  - word: "freerouting-cli"
+  - word: "kicad-packages3d"
+  - word: "assembly_incomplete"
+  - word: "analytics"
+  - word: "locked trace"
+    inflections: ["locked traces"]
   - word: "Specctra DSN"
   - word: "SES"
   - word: "thumbstick"
