@@ -383,21 +383,27 @@ def read_project(project: Path, rel: str) -> bytes:
 
 
 def _project_model_rels(project: Path, board_bytes: bytes) -> list[str]:
-    """Return sorted relative paths of existing project-local ${KIPRJMOD} 3D models named in the board."""
+    """Return sorted project-relative lexical paths of existing ${KIPRJMOD} 3D models named in the board."""
+    import os  # noqa: PLC0415
+    root = project.resolve()
     rels: set[str] = set()
     text = board_bytes.decode("utf-8", errors="replace")
     for uri in MODEL_URI_RE.findall(text):
         if "${KIPRJMOD}" not in uri:
             continue
-        target = Path(uri.replace("${KIPRJMOD}", str(project)))
-        if target.suffix.lower() not in MODEL_EXTENSIONS:
+        lex = Path(os.path.normpath(uri.replace("${KIPRJMOD}", str(root))))
+        if lex.suffix.lower() not in MODEL_EXTENSIONS:
             continue
         try:
-            confined = PIO.confine(project, target)
+            rel = lex.relative_to(root)
+        except ValueError:
+            raise MechError("model.path_escape", f"3D model {uri} leaves the project directory.", 1)
+        try:
+            confined = PIO.confine(root, rel)
         except PIO.PathEscape:
             raise MechError("model.path_escape", f"3D model {uri} leaves the project directory.", 1)
         if confined.is_file():
-            rels.add(confined.relative_to(project).as_posix())
+            rels.add(rel.as_posix())
     return sorted(rels)
 
 

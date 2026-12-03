@@ -620,6 +620,36 @@ class ResidualCorrectionTests(unittest.TestCase):
         M._stage_captured_models(stage, cap1)
         self.assertEqual((stage / "models" / "body.step").read_bytes(), b"STEP v1\n")
 
+        # Relative project paths (named relative directory and ".") capture the KIPRJMOD model without error.
+        import os
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(self.root.parent)
+            cap_rel = M.capture(Path(self.root.name))
+            self.assertIn("models/body.step", cap_rel)
+            os.chdir(self.root)
+            cap_dot = M.capture(Path("."))
+            self.assertIn("models/body.step", cap_dot)
+        finally:
+            os.chdir(prev_cwd)
+
+        # Internal symbolic link is captured and staged at the link path named by the board.
+        link_p = models_dir / "link.step"
+        link_p.symlink_to(body.name)
+        board_p.write_text(orig_board[:idx] + '(model "${KIPRJMOD}/models/link.step")\n    ' + orig_board[idx:],
+                           encoding="utf-8")
+        cap_link = M.capture(self.root)
+        self.assertIn("models/link.step", cap_link)
+        self.assertNotIn("models/body.step", cap_link)
+        stage_link = self.root / "out" / "staging" / "model-link-test"
+        stage_link.mkdir(parents=True)
+        M._stage_captured_models(stage_link, cap_link)
+        self.assertEqual((stage_link / "models" / "link.step").read_bytes(), b"STEP v1\n")
+
+        # Restore direct reference for modification / removal staleness checks.
+        board_p.write_text(orig_board[:idx] + '(model "${KIPRJMOD}/models/body.step")\n    ' + orig_board[idx:],
+                           encoding="utf-8")
+
         # Modifying the model file triggers stale.input.
         body.write_bytes(b"STEP v2\n")
         stale_mod = M.first_stale(M.inputs_record(cap1), M.capture(self.root))

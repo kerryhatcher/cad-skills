@@ -125,26 +125,32 @@ MODEL_EXTENSIONS = {".step", ".stp", ".wrl"}
 def model_closure(project: Path, source_rels: set[str]) -> set[str]:
     """Project-local 3D model files (.step, .stp, .wrl) named through ${KIPRJMOD} in the board or local footprints."""
     out = set()
-    kicad_dir = project / "kicad"
+    root = project.resolve()
+    kicad_dir = root / "kicad"
     candidates = [rel for rel in sorted(source_rels) if rel == BOARD or rel.endswith(".kicad_mod")]
     for rel in candidates:
-        path = project / rel
+        path = root / rel
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for uri in MODEL_URI.findall(text):
             if "${KIPRJMOD}" not in uri:
                 continue
-            target = Path(uri.replace("${KIPRJMOD}", str(kicad_dir)))
-            if target.suffix.lower() not in MODEL_EXTENSIONS:
+            lex = Path(os.path.normpath(uri.replace("${KIPRJMOD}", str(kicad_dir))))
+            if lex.suffix.lower() not in MODEL_EXTENSIONS:
                 continue
             try:
-                confined = PIO.confine(project, target)
+                rel_model = lex.relative_to(root)
+            except ValueError:
+                raise Refusal("pcb.external_model",
+                              f"{rel} names 3D model {uri}, which is outside the project. Refused.", INVOCATION)
+            try:
+                confined = PIO.confine(root, rel_model)
             except PIO.PathEscape:
                 raise Refusal("pcb.external_model",
                               f"{rel} names 3D model {uri}, which is outside the project. Refused.", INVOCATION)
             if confined.is_file():
-                out.add(confined.relative_to(project).as_posix())
+                out.add(rel_model.as_posix())
     return out
 
 
