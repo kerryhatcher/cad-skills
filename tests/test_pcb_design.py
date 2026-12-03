@@ -7,7 +7,7 @@
   uv run tests/test_pcb_design.py           # all tests
   uv run tests/test_pcb_design.py waiver    # only tests with 'waiver' in their name
 
-The tests need podman and the image localhost/cad-skills-pcb:b6 (skills/pcb-design/runtime/BUILD.md).
+The tests need podman and the image localhost/cad-skills-pcb:b7 (skills/pcb-design/runtime/BUILD.md).
 They copy the template and fixtures into a temporary directory. They never write to the repository.
 """
 
@@ -63,7 +63,7 @@ def test_gui_preflight_refuses_an_unmeasured_image_id() -> None:
     pcb.GUI_IMAGE_IDS.clear()
     try:
         try:
-            pcb.gui_preflight("localhost/cad-skills-pcb:b6")
+            pcb.gui_preflight(pcb.DEFAULT_IMAGE)
             raise AssertionError("an unmeasured image must be refused")
         except pcb.Refusal as err:
             assert err.code == "update.adapter_unavailable" and "image" in str(err)
@@ -410,7 +410,7 @@ def test_native_route_inside_runtime_image() -> None:
             return subprocess.run(["podman", "run", "--rm", "--pull=never", "--network", "none",
                                    "--security-opt", "label=disable", "-v", f"{project}:/proj",
                                    "-v", f"{SKILL}:/skill:ro", "-v", f"{deps}:/pydeps:ro", "-e", "PYTHONPATH=/pydeps",
-                                   "-w", "/proj", "localhost/cad-skills-pcb:b6", "/usr/bin/python3",
+                                   "-w", "/proj", "localhost/cad-skills-pcb:b7", "/usr/bin/python3",
                                    "/skill/scripts/pcb.py", *args, "--project", "/proj"],
                                   capture_output=True, text=True)
 
@@ -462,7 +462,7 @@ def run_gui_with_summary(summary_text: str, options: dict | None = None, kicad_e
         expect = r2_expectation(project)
         pcb.subprocess.run = fake_run
         pcb.gui_preflight = lambda image: None
-        pcb.container_image = lambda *a, **kw: "localhost/cad-skills-pcb:b6"
+        pcb.container_image = lambda *a, **kw: pcb.DEFAULT_IMAGE
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 try:
@@ -505,7 +505,7 @@ def test_gui_option_mismatch_is_refused() -> None:
 def test_slot_drill_is_refused_by_the_worker_with_a_named_object() -> None:
     proc = subprocess.run(["podman", "run", "--rm", "--pull=never", "--network", "none", "--security-opt", "label=disable",
                            "-v", f"{SKILL}/scripts:/worker:ro", "-v", f"{FIX}:/work:ro", "-w", "/work",
-                           "localhost/cad-skills-pcb:b6", "uv", "run", "--no-project", "--no-config", "--offline",
+                           "localhost/cad-skills-pcb:b7", "uv", "run", "--no-project", "--no-config", "--offline",
                            "--python", "/usr/bin/python3", "python", "/worker/board_inventory.py", "/work/slot.kicad_pcb"],
                           capture_output=True, text=True)
     assert proc.returncode == 2, proc.stderr
@@ -865,7 +865,7 @@ def test_runtime_inventory_matches_env_json() -> None:
 
     pcb.subprocess.run = timeout_run
     try:
-        assert pcb.measure_inventory("localhost/cad-skills-pcb:b6") is None
+        assert pcb.measure_inventory(pcb.DEFAULT_IMAGE) is None
     finally:
         pcb.subprocess.run = real_run
 
@@ -896,6 +896,7 @@ def test_runtime_inventory_matches_env_json() -> None:
     assert inv["python_imports"] == doc_imports, (inv["python_imports"], doc_imports)
     assert inv["python_distributions"] == doc_dists, (inv["python_distributions"], doc_dists)
     assert inv["absent"] == doc_absent, (inv["absent"], doc_absent)
+    assert report["tools"]["freerouting"]["version"] == "2.6.0", report["tools"]
 
 
 def test_drc_refill_clears_hole_and_edge_clearance() -> None:
@@ -1620,6 +1621,154 @@ def test_place_verify_board_refuses_mutations():
         sym_flatten.format_sexp(asym_after_tree) + "\n",
         flip_row,
     )
+
+
+def test_model_closure_includes_kiprjmod_and_refuses_escape() -> None:
+    """closure_paths() includes existing ${KIPRJMOD} 3D models from board and local footprints and refuses escapes."""
+    pcb = load_pcb_module()
+    with tempfile.TemporaryDirectory(prefix="pcb-models-") as tmp:
+        project = fresh_project(Path(tmp))
+        models_dir = project / "kicad/models"
+        models_dir.mkdir()
+        (models_dir / "part.step").write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+        (models_dir / "local.wrl").write_text("#VRML V2.0 utf8\n", encoding="utf-8")
+        local_pretty = project / "kicad/Local.pretty"
+        local_pretty.mkdir()
+        (local_pretty / "P1.kicad_mod").write_text(
+            '(footprint "P1"\n\t(model "${KIPRJMOD}/models/local.wrl" (offset (xyz 0 0 0)))\n'
+            '\t(model "${KIPRJMOD}/models/missing.stp" (offset (xyz 0 0 0)))\n)\n',
+            encoding="utf-8",
+        )
+        board_p = project / "kicad/board.kicad_pcb"
+        board_txt = board_p.read_text(encoding="utf-8")
+        board_p.write_text(
+            board_txt.replace(
+                '${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step',
+                '${KIPRJMOD}/models/part.step',
+                1,
+            ),
+            encoding="utf-8",
+        )
+        closure = pcb.closure_paths(project, "drc")
+        assert "kicad/models/part.step" in closure, closure
+        assert "kicad/models/local.wrl" in closure, closure
+        assert "kicad/models/missing.stp" not in closure, closure
+
+        # Escaping path outside the project is refused.
+        board_p.write_text(
+            board_txt.replace(
+                '${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step',
+                '${KIPRJMOD}/../../escape.step',
+                1,
+            ),
+            encoding="utf-8",
+        )
+        try:
+            pcb.closure_paths(project, "drc")
+            raise AssertionError("escaping 3D model path must be refused")
+        except pcb.Refusal as err:
+            assert err.code == "pcb.external_model" and err.status == 2, (err.code, err.status)
+
+
+def test_route_freerouting_locked_traces_and_failures() -> None:
+    """pcb.py route checks whole-board invariants, preserves locked traces, and refuses incomplete routes."""
+    pcb = load_pcb_module()
+    sys.path.insert(0, str(SKILL / "scripts"))
+    import sym_flatten
+
+    base_text = (TEMPLATE / "kicad/board.kicad_pcb").read_text(encoding="utf-8")
+    tree = pcb.sexp.parse(base_text)
+    locked_tree = [tree[0]]
+    unlocked_removed = []
+    locked_added = False
+    for node in tree[1:]:
+        if isinstance(node, list) and node and str(node[0]) in ("segment", "arc", "via"):
+            if str(node[0]) == "segment" and not locked_added:
+                seg = json.loads(json.dumps(node))
+                seg.append(["locked", "yes"])
+                locked_tree.append(seg)
+                locked_added = True
+            else:
+                unlocked_removed.append(node)
+            continue
+        locked_tree.append(node)
+    assert locked_added and unlocked_removed
+    prior_text = sym_flatten.format_sexp(locked_tree) + "\n"
+
+    # Adding unlocked tracks and reordering (locked yes) inside the locked segment passes verify_route_board.
+    after_tree = pcb.sexp.parse(prior_text)
+    for node in after_tree[1:]:
+        if isinstance(node, list) and node and str(node[0]) == "segment":
+            lk = pcb.sexp.child(node, "locked")
+            if lk is not None:
+                node.remove(lk)
+                node.insert(4, lk)
+    after_tree.extend(unlocked_removed)
+    pcb.verify_route_board(prior_text, sym_flatten.format_sexp(after_tree) + "\n")
+
+    # Mutating a footprint, zone or net is refused with route.unexpected_change.
+    for label, mutated in (
+        ("footprint", prior_text.replace('(property "Value" "10k"', '(property "Value" "20k"', 1)),
+        ("zone", prior_text.replace("(xy 101 101)", "(xy 102 101)", 1)),
+        ("net", prior_text.replace('(net "/N_RC")', '(net "/N_CHANGED")', 1)),
+    ):
+        assert mutated != prior_text, f"{label} replacement was a no-op"
+        try:
+            pcb.verify_route_board(prior_text, mutated)
+            raise AssertionError(f"verify_route_board accepted {label} mutation")
+        except pcb.Refusal as err:
+            assert err.code == "route.unexpected_change" and err.status == 1, (label, err.code, err.status)
+
+    # Unlocking or deleting a locked segment is refused with route.locked_changed.
+    for label, mutated in (
+        ("unlocked_seg", prior_text.replace("(locked yes)", "(locked no)", 1)),
+        ("deleted_locked_seg", base_text.replace("(locked yes)", "")),
+    ):
+        try:
+            pcb.verify_route_board(prior_text, mutated)
+            raise AssertionError(f"verify_route_board accepted {label}")
+        except pcb.Refusal as err:
+            assert err.code == "route.locked_changed" and err.status == 1, (label, err.code, err.status)
+
+    # CLI validation rejects non-positive --max-passes / --timeout before container launch.
+    with tempfile.TemporaryDirectory(prefix="pcb-route-") as tmp:
+        project = fresh_project(Path(tmp))
+        bad_mp = run_pcb(project, "route", "--max-passes", "0")
+        assert bad_mp.returncode == 2 and "route.args_invalid" in bad_mp.stderr, bad_mp.stderr
+        bad_to = run_pcb(project, "route", "--timeout", "0")
+        assert bad_to.returncode == 2 and "route.args_invalid" in bad_to.stderr, bad_to.stderr
+
+        if pcb.image_id(pcb.DEFAULT_IMAGE) is None:
+            print("  skip image portion of test_route_freerouting_locked_traces_and_failures (image absent)")
+            return
+
+        # Live container route on board with 1 locked trace and remaining tracks stripped.
+        pcb_path = project / "kicad/board.kicad_pcb"
+        pcb_path.write_text(prior_text, encoding="utf-8")
+        proc = run_pcb(project, "route", "--max-passes", "20", "--timeout", "120")
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "drc --refill-zones" in proc.stdout
+        assert (project / "out/reports/route.result.json").is_file()
+        assert (project / "out/reports/route.expect.json").is_file()
+        assert any(p.name.endswith(".kicad_pcb") for p in (project / "out/history/boards").iterdir())
+        # Post-route DRC with zone refill passes with zero violations, zero unconnected items and clean parity.
+        drc = run_pcb(project, "drc", "--refill-zones")
+        assert drc.returncode == 0, drc.stdout + drc.stderr
+        drc_raw = json.loads((project / json.loads((project / "out/reports/drc.binding.json").read_text())["raw_file"]).read_text())
+        assert drc_raw.get("violations") == [], drc_raw.get("violations")
+        assert drc_raw.get("unconnected_items") == [], drc_raw.get("unconnected_items")
+        assert drc_raw.get("schematic_parity") == [], drc_raw.get("schematic_parity")
+
+        # Incomplete route refusal keeps the live input board unchanged.
+        inc_proj = fresh_project(Path(tmp), name="incomplete")
+        inc_pcb = inc_proj / "kicad/board.kicad_pcb"
+        # Move R1 outside the board outline so Freerouting cannot connect its pads.
+        inc_text = prior_text.replace("(at 115 106)", "(at 200 200)", 1)
+        inc_pcb.write_text(inc_text, encoding="utf-8")
+        inc_before = inc_pcb.read_bytes()
+        inc_proc = run_pcb(inc_proj, "route", "--max-passes", "5", "--timeout", "60")
+        assert inc_proc.returncode == 1 and ("route.incomplete" in inc_proc.stderr or "route.ses_failed" in inc_proc.stderr), inc_proc.stderr
+        assert inc_pcb.read_bytes() == inc_before
 
 
 TESTS = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]

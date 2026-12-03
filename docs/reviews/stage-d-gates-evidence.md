@@ -4,13 +4,13 @@ This record gives the measured results for Gate G2, Gate G3 and the GUI update c
 
 ## Final local images
 
-| Image tag | Image ID | Size |
+| Image tag | Image ID | Byte count |
 |---|---|---|
 | `localhost/cad-skills-pcb:b7` | `171251078c4d61f367af362b1f0b2845a4487d92ec39bc3816650d5a190c3b57` | `4,074,510,499` bytes (4.07 GB) |
 | `localhost/cad-skills-pcb:b7-models` | `eb52cbf1d7c2587da47c76bae6eb04e1767408ee55a5da04f1253b4a7c7bfaaf` | `7,451,897,588` bytes (7.45 GB) |
 
 - Freerouting archive: `freerouting-cli-2.6.0-linux-x64.tar.gz`, SHA-256 `dafccebde17577c6752e755eaba40504a6b37df03842b57be8b1bc9d17132445` (matches `freerouting-cli-2.6.0-checksums.txt`).
-- Stock 3D model package in `b7-models`: `kicad-packages3d` `10.0.4~ubuntu25.10.1` (+3.38 GB over `b7`).
+- Stock 3D model package in `b7-models`: `kicad-packages3d` `10.0.4~ubuntu25.10.1` (+3.38 GB compared to `b7`).
 
 ## Gate G2: automatic routing with Freerouting v2.6.0
 

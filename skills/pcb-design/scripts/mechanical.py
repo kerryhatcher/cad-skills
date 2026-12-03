@@ -67,6 +67,15 @@ KICAD = {
     "drill": ["pcb", "export", "drill", "--drill-origin", "plot", "--excellon-units", "mm",
               "--excellon-separate-th", "-o", "out/drill/", "board.kicad_pcb"],
 }
+KICAD_STEP_WITH_MODELS = [
+    "pcb", "export", "step", "--drill-origin", "--subst-models", "--no-extra-pad-thickness",
+    "--min-distance", "0.01mm", "-D", "KICAD10_3DMODEL_DIR=/usr/share/kicad/3dmodels",
+    "-o", "out/board.step", "board.kicad_pcb",
+]
+MODEL_URI_RE = re.compile(r'\(model\s+"([^"]+)"')
+MODEL_EXTENSIONS = {".step", ".stp", ".wrl"}
+MISSING_MODEL_RE = re.compile(r"Could not add 3D model for ([^.\r\n]+)\.?")
+FILE_NOT_FOUND_RE = re.compile(r"File not found:\s*(.+)")
 DRILL_OUTPUTS = {"board-PTH.drl": "out/drill/board-PTH.drl", "board-NPTH.drl": "out/drill/board-NPTH.drl"}
 STAGED_OUTPUTS = {"board.step": "out/board.step", "outline.dxf": "out/outline.dxf",
                   "board-PTH.drl": "out/drill/board-PTH.drl", "board-NPTH.drl": "out/drill/board-NPTH.drl"}
@@ -455,7 +464,52 @@ def _export_record_check(record: dict) -> None:
             raise MechError("export.size", f"{name}: a positive byte count is required.", 1)
 
 
-def run_export(project: Path, image_ref: str) -> dict:
+def parse_missing_models(log_text: str) -> list[dict]:
+    """Read kicad-cli STEP warnings and return one finding per missing 3D model with its footprint reference."""
+    findings = []
+    lines = log_text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = MISSING_MODEL_RE.search(lines[i])
+        if m:
+            ref = m.group(1).strip()
+            model_path = None
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines):
+                m2 = FILE_NOT_FOUND_RE.search(lines[j])
+                if m2:
+                    model_path = m2.group(1).strip()
+                    i = j
+            msg = f"{ref}: 3D model missing ({model_path})." if model_path else f"{ref}: 3D model missing."
+            findings.append({"code": "model.missing", "ref": ref, "path": model_path, "message": msg})
+        i += 1
+    return findings
+
+
+def _stage_project_models(project: Path, stage: Path, board_bytes: bytes) -> None:
+    """Copy project-local 3D models named through ${KIPRJMOD} into the staging directory."""
+    import shutil  # noqa: PLC0415
+    text = board_bytes.decode("utf-8", errors="replace")
+    for uri in MODEL_URI_RE.findall(text):
+        if "${KIPRJMOD}" not in uri:
+            continue
+        target = Path(uri.replace("${KIPRJMOD}", str(project)))
+        if target.suffix.lower() not in MODEL_EXTENSIONS:
+            continue
+        try:
+            confined = PIO.confine(project, target)
+        except PIO.PathEscape:
+            raise MechError("model.path_escape", f"3D model {uri} leaves the project directory.", 1)
+        if confined.is_file():
+            rel = confined.relative_to(project)
+            dest = stage / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(confined, dest)
+
+
+def run_export(project: Path, image_ref: str, *, include_models: bool = False) -> dict:
     """Export STEP, DXF and separate PTH and NPTH drill files in the measured local image."""
     import shutil  # noqa: PLC0415
     with PIO.project_lock(project, "mechanical-export"):
@@ -471,13 +525,21 @@ def run_export(project: Path, image_ref: str) -> dict:
         stage = _stage_dir(project, "mech", token)
         (stage / "out" / "drill").mkdir(parents=True)
         (stage / "board.kicad_pcb").write_bytes(files["board.kicad_pcb"])
+        if include_models:
+            _stage_project_models(project, stage, files["board.kicad_pcb"])
+        commands = dict(KICAD)
+        if include_models:
+            commands["step"] = list(KICAD_STEP_WITH_MODELS)
         exits, logs = {}, {}
-        for name, args in KICAD.items():
+        for name, args in commands.items():
             code, text = _run_kicad(stage, image_id, args)
             exits[name] = code
             logs[name] = text
             if code != 0:
                 raise MechError("export.kicad_exit", f"kicad-cli {name} exited {code}.", 3)
+        missing_models = parse_missing_models(logs.get("step", ""))
+        assembly_status = ("assembly_incomplete" if missing_models
+                           else ("complete" if include_models else "board_only"))
         staged = {}
         for name, rel in STAGED_OUTPUTS.items():
             path = stage / rel
@@ -502,7 +564,8 @@ def run_export(project: Path, image_ref: str) -> dict:
             PIO.atomic_write(project, f"{EXPORT_DIR}/{name}", data)
         record = {"record": EXPORT_RECORD, "version": RECORD_VERSION, "image_id": image_id, "image_ref": image_ref,
                   "inputs": inputs_record(cap), "exits": exits,
-                  "commands": {k: " ".join(v) for k, v in KICAD.items()}, "outputs": outputs}
+                  "commands": {k: " ".join(v) for k, v in commands.items()}, "outputs": outputs,
+                  "assembly_status": assembly_status, "missing_models": missing_models, "findings": missing_models}
         PIO.atomic_write(project, f"{EXPORT_DIR}/export.json",
                          (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         shutil.rmtree(stage)
@@ -519,6 +582,10 @@ def run_fit(project: Path) -> dict:
         export_bytes = read_project(project, f"{EXPORT_DIR}/export.json")
         export = _json(export_bytes, "export.json")
         _export_record_check(export)
+        if export.get("assembly_status") == "assembly_incomplete" or export.get("missing_models"):
+            refs = ", ".join(m.get("ref", "?") for m in export.get("missing_models", []))
+            raise MechError("export.assembly_incomplete",
+                            f"The STEP export has missing 3D models ({refs or 'unknown'}). Supply the models first.", 1)
         stale = first_stale(export.get("inputs", {}), cap)
         if stale is not None:
             raise MechError("stale.input", f"{stale['input']} changed after the export; export again.", 1)
@@ -693,7 +760,8 @@ def main(argv=None) -> int:
     q.add_argument("--project", required=True, type=Path)
     e = sub.add_parser("export", help="export STEP, DXF and separate drill files in the pinned local image")
     e.add_argument("--project", required=True, type=Path)
-    e.add_argument("--image", default="localhost/cad-skills-pcb:b6")
+    e.add_argument("--image", default="localhost/cad-skills-pcb:b7")
+    e.add_argument("--with-models", action="store_true", help="include 3D models in STEP export")
     f = sub.add_parser("fit", help="run comparisons C01 to C12 on the published export")
     f.add_argument("--project", required=True, type=Path)
     r = sub.add_parser("release", help="publish mech-release/1 when the fit is a complete pass")
@@ -707,7 +775,14 @@ def main(argv=None) -> int:
             print(json.dumps(readiness(args.project), sort_keys=True))
             return 0
         if args.command == "export":
-            print(json.dumps(run_export(args.project, args.image)["exits"], sort_keys=True))
+            record = run_export(args.project, args.image, include_models=args.with_models)
+            if record.get("assembly_status") == "assembly_incomplete":
+                for finding in record.get("missing_models", []):
+                    print(f"{finding['code']}: {finding['message']}", file=sys.stderr)
+                print(json.dumps({"assembly_status": "assembly_incomplete", "exits": record["exits"],
+                                  "missing_models": record["missing_models"]}, sort_keys=True))
+                return 1
+            print(json.dumps(record["exits"], sort_keys=True))
             return 0
         if args.command == "fit":
             report = run_fit(args.project)

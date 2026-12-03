@@ -446,7 +446,7 @@ class ResidualCorrectionTests(unittest.TestCase):
         M._run_kicad = fake_run
         try:
             with self.assertRaises(M.MechError) as ctx:
-                M.run_export(self.root, "localhost/cad-skills-pcb:b6")
+                M.run_export(self.root, "localhost/cad-skills-pcb:b7")
         finally:
             M._image_id = original_image
             M._run_kicad = original_run
@@ -536,6 +536,69 @@ class ResidualCorrectionTests(unittest.TestCase):
             M.run_release(self.root)
         self.assertEqual(ctx.exception.code, "export.altered")
         self.assertFalse((self.root / M.RELEASE).exists())
+
+    def test_missing_models_mark_export_assembly_incomplete_and_block_fit(self):
+        """Missing 3D models in kicad-cli STEP output produce findings, exit 1 and block fit."""
+        sample = (
+            "Could not add 3D model for R1.\n"
+            "File not found: ${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step\n"
+            "Could not add 3D model for U1.\n"
+            "File not found: ${KIPRJMOD}/models/u1.step\n"
+            "STEP file 'out/board.step' created.\n"
+        )
+        parsed = M.parse_missing_models(sample)
+        self.assertEqual([p["ref"] for p in parsed], ["R1", "U1"])
+        self.assertEqual(parsed[0]["code"], "model.missing")
+        self.assertIn("u1.step", parsed[1]["path"])
+
+        settings = read_json(self.root / "export-settings.json")
+        original_image, original_run = M._image_id, M._run_kicad
+
+        def fake_image(_ref):
+            return settings["image_id"]
+
+        def fake_run(stage, _image_id, args):
+            (stage / "out" / "drill").mkdir(parents=True, exist_ok=True)
+            if args[2] == "step":
+                (stage / "out" / "board.step").write_bytes(b"STEP fake\n")
+                return 0, sample
+            if args[2] == "dxf":
+                (stage / "out" / "outline.dxf").write_bytes(b"DXF fake\n")
+                return 0, ""
+            (stage / "out" / "drill" / "board-PTH.drl").write_bytes(b"PTH fake\n")
+            (stage / "out" / "drill" / "board-NPTH.drl").write_bytes(b"NPTH fake\n")
+            return 0, ""
+
+        M._image_id = fake_image
+        M._run_kicad = fake_run
+        err_buf, out_buf = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err_buf), contextlib.redirect_stdout(out_buf):
+                code = M.main(["export", "--project", str(self.root), "--with-models"])
+        finally:
+            M._image_id = original_image
+            M._run_kicad = original_run
+        self.assertEqual(code, 1)
+        self.assertIn("model.missing: R1:", err_buf.getvalue())
+        self.assertIn("model.missing: U1:", err_buf.getvalue())
+        exp_rec = read_json(self.root / "out" / "mechanical" / "export" / "export.json")
+        self.assertEqual(exp_rec["assembly_status"], "assembly_incomplete")
+        self.assertEqual([m["ref"] for m in exp_rec["missing_models"]], ["R1", "U1"])
+        with self.assertRaises(M.MechError) as ctx:
+            M.run_fit(self.root)
+        self.assertEqual(ctx.exception.code, "export.assembly_incomplete")
+
+    def test_stage_project_models_copies_kiprjmod_and_refuses_escape(self):
+        models_dir = self.root / "models"
+        models_dir.mkdir()
+        (models_dir / "body.step").write_bytes(b"STEP\n")
+        stage = self.root / "out" / "staging" / "model-test"
+        stage.mkdir(parents=True)
+        M._stage_project_models(self.root, stage, b'(model "${KIPRJMOD}/models/body.step")\n')
+        self.assertTrue((stage / "models" / "body.step").is_file())
+        with self.assertRaises(M.MechError) as ctx:
+            M._stage_project_models(self.root, stage, b'(model "${KIPRJMOD}/../../escape.step")\n')
+        self.assertEqual(ctx.exception.code, "model.path_escape")
 
 
 class PcbForwardingTests(unittest.TestCase):

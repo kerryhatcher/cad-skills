@@ -273,7 +273,8 @@ def test_negative_workflow(tmp):
     gen = proj / "out" / "fab" / "supplier" / "supplier.kicad_dru"
     check("source rules are preserved before the generated rules", gen.is_file() and "source_keep" in gen.read_text(), "missing")
     lock = proj / "toolchain.lock.json"
-    lock.write_text(lock.read_text().replace("sha256:b2731833711a", "sha256:0000000000aa"))
+    orig_digest = json.loads(lock.read_text())["container"]["digest"]
+    lock.write_text(lock.read_text().replace(orig_digest, "sha256:" + "0" * 64))
     d = run_fab("design", "--project", str(proj), "--profile", prof)
     check("a wrong image identity is refused (exit 2)", d.returncode == 2, d.stdout[-200:] + d.stderr[-200:])
 
