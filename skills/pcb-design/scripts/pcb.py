@@ -136,17 +136,21 @@ def model_closure(project: Path, source_rels: set[str]) -> set[str]:
         for uri in MODEL_URI.findall(text):
             if "${KIPRJMOD}" not in uri:
                 continue
-            lex = Path(os.path.normpath(uri.replace("${KIPRJMOD}", str(kicad_dir))))
-            if lex.suffix.lower() not in MODEL_EXTENSIONS:
+            raw_path = Path(uri.replace("${KIPRJMOD}", str(kicad_dir)))
+            if raw_path.suffix.lower() not in MODEL_EXTENSIONS:
                 continue
             try:
-                rel_model = lex.relative_to(root)
-            except ValueError:
+                confined = PIO.confine(root, raw_path)
+            except PIO.PathEscape:
                 raise Refusal("pcb.external_model",
                               f"{rel} names 3D model {uri}, which is outside the project. Refused.", INVOCATION)
+            if ".." in raw_path.parts:
+                raise Refusal("pcb.external_model",
+                              f"{rel} names 3D model {uri} with parent traversal, which cannot be staged verbatim.",
+                              INVOCATION)
             try:
-                confined = PIO.confine(root, rel_model)
-            except PIO.PathEscape:
+                rel_model = raw_path.relative_to(root)
+            except ValueError:
                 raise Refusal("pcb.external_model",
                               f"{rel} names 3D model {uri}, which is outside the project. Refused.", INVOCATION)
             if confined.is_file():

@@ -1654,6 +1654,25 @@ def test_model_closure_includes_kiprjmod_and_refuses_escape() -> None:
         assert "kicad/models/local.wrl" in closure, closure
         assert "kicad/models/missing.stp" not in closure, closure
 
+        # Directory symbolic link followed by .. is refused rather than collapsed onto a different file.
+        nested_dir = models_dir / "a" / "nested"
+        nested_dir.mkdir(parents=True)
+        (models_dir / "a" / "part.step").write_text("ISO-10303-21;\n/* nested */\nEND-ISO-10303-21;\n", encoding="utf-8")
+        (models_dir / "link").symlink_to("a/nested", target_is_directory=True)
+        board_p.write_text(
+            board_txt.replace(
+                '${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step',
+                '${KIPRJMOD}/models/link/../part.step',
+                1,
+            ),
+            encoding="utf-8",
+        )
+        try:
+            pcb.closure_paths(project, "drc")
+            raise AssertionError("directory symlink with .. must be refused")
+        except pcb.Refusal as err:
+            assert err.code == "pcb.external_model" and err.status == 2, (err.code, err.status)
+
         # Escaping path outside the project is refused.
         board_p.write_text(
             board_txt.replace(

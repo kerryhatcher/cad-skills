@@ -384,23 +384,25 @@ def read_project(project: Path, rel: str) -> bytes:
 
 def _project_model_rels(project: Path, board_bytes: bytes) -> list[str]:
     """Return sorted project-relative lexical paths of existing ${KIPRJMOD} 3D models named in the board."""
-    import os  # noqa: PLC0415
     root = project.resolve()
     rels: set[str] = set()
     text = board_bytes.decode("utf-8", errors="replace")
     for uri in MODEL_URI_RE.findall(text):
         if "${KIPRJMOD}" not in uri:
             continue
-        lex = Path(os.path.normpath(uri.replace("${KIPRJMOD}", str(root))))
-        if lex.suffix.lower() not in MODEL_EXTENSIONS:
+        raw_path = Path(uri.replace("${KIPRJMOD}", str(root)))
+        if raw_path.suffix.lower() not in MODEL_EXTENSIONS:
             continue
         try:
-            rel = lex.relative_to(root)
-        except ValueError:
-            raise MechError("model.path_escape", f"3D model {uri} leaves the project directory.", 1)
-        try:
-            confined = PIO.confine(root, rel)
+            confined = PIO.confine(root, raw_path)
         except PIO.PathEscape:
+            raise MechError("model.path_escape", f"3D model {uri} leaves the project directory.", 1)
+        if ".." in raw_path.parts:
+            raise MechError("model.path_escape",
+                            f"3D model {uri} uses parent traversal and cannot be staged verbatim.", 1)
+        try:
+            rel = raw_path.relative_to(root)
+        except ValueError:
             raise MechError("model.path_escape", f"3D model {uri} leaves the project directory.", 1)
         if confined.is_file():
             rels.add(rel.as_posix())

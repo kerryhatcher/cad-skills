@@ -662,6 +662,18 @@ class ResidualCorrectionTests(unittest.TestCase):
         self.assertIsNotNone(stale_del)
         self.assertEqual(stale_del["input"], "models/body.step")
 
+        # Directory symbolic link followed by .. is refused rather than collapsed onto a different file.
+        nested_dir = models_dir / "a" / "nested"
+        nested_dir.mkdir(parents=True)
+        (models_dir / "a" / "body.step").write_bytes(b"STEP nested\n")
+        dir_link = models_dir / "link"
+        dir_link.symlink_to("a/nested", target_is_directory=True)
+        board_p.write_text(orig_board[:idx] + '(model "${KIPRJMOD}/models/link/../body.step")\n    ' + orig_board[idx:],
+                           encoding="utf-8")
+        with self.assertRaises(M.MechError) as ctx:
+            M.capture(self.root)
+        self.assertEqual(ctx.exception.code, "model.path_escape")
+
         # Escaping model path is refused with model.path_escape.
         board_p.write_text(orig_board[:idx] + '(model "${KIPRJMOD}/../../escape.step")\n    ' + orig_board[idx:],
                            encoding="utf-8")
