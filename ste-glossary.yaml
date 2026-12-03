@@ -874,6 +874,50 @@ technical_nouns:
     inflections: []
   - word: "bed-of-nails"
     inflections: []
+  - word: "OAuth"
+    inflections: []
+  - word: "GraphQL"
+    inflections: []
+  - word: "endpoint"
+    inflections: []
+  - word: "API key"
+    inflections: []
+  - word: "request"
+    inflections: []
+  - word: "quota"
+    inflections: []
+  - word: "price break"
+    inflections: []
+  - word: "lead time"
+    inflections: []
+  - word: "stock"
+    inflections: []
+  - word: "catalog"
+    inflections: []
+  - word: "punchout"
+    inflections: []
+  - word: "cXML"
+    inflections: []
+  - word: "OCI"
+    inflections: []
+  - word: "bearer token"
+    inflections: []
+  - word: "client certificate"
+    inflections: []
+  - word: "subscription"
+    inflections: []
+  - word: "manufacturer part number"
+    inflections: []
+  - word: "supplier part number"
+    inflections: []
+  - word: "batch"
+    inflections: []
+  - word: "data service"
+    inflections: []
+  - word: "product data"
+    inflections: []
+  - word: "API credentials"
+    inflections: []
 technical_verbs:
   - word: "tap"
     inflections: ["taps", "tapped", "tapping"]
