@@ -7,7 +7,7 @@ Edit `${PROJECT}/kicad/board.kicad_sch` as text. Keep the file a valid KiCad 10 
 | Kind | Supported | Rule |
 |---|---|---|
 | Value | Yes | Change the `Value` property of the symbol. Keep the UUID. |
-| Add part | Yes | A new symbol gets a new UUID. Its `instances` path uses the same root as the other symbols. |
+| Add part | Yes | A new symbol gets a new UUID. Its `instances` path uses the same root as the other symbols. If the symbol uses `extends`, flatten it with `../scripts/sym_flatten.py` first. |
 | Remove part | Yes | Remove the whole symbol and its wires. Record the removed UUID in the expected-difference file. |
 | Footprint | Yes | Change the `Footprint` property only. Do not change the footprint UUID by removing the part and adding it again. |
 | Reorder | Yes | Change the order of the symbols in the file. The UUIDs stay. |

@@ -2,7 +2,7 @@
 name: pcb-design
 description: Edit a KiCad 10 board project with native schematic edits, check it with ERC, DRC, simulation and export checks, and prepare a neutral manufacturing export. Use for RC and small bare-board designs. Not for SKiDL circuits.
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # pcb-design
@@ -15,9 +15,9 @@ The script `scripts/pcb.py` checks the project and runs the tools. The script ne
 | Route | Status |
 |---|---|
 | Native schematic (`${PROJECT}/kicad/board.kicad_sch`) with six measured edit kinds: value, add part, remove part, footprint, reorder, no edit | Supported. See `references/native-edit.md`. |
-| New board from an empty schematic | Not supported in this version. Start from `templates/rc-bare-board` and add parts with native edits. |
+| New board from an empty schematic | Supported in the measured limits (two layers, 14-part trial, KiCad 10.0.5, certified image IDs). See `references/new-board.md`. |
 | SKiDL generated schematic | Refused. `source.skidl_unsupported`, exit 2. |
-| Netlist import, IPC API, pcbnew updater | Not used. `pcbnew` only reads the board. |
+| Netlist import, IPC API, pcbnew updater | Not used. `pcbnew` writes only in `place` and `route`, each with a whole-board comparison. |
 | GUI update adapter (`update --adapter gui`) | Supported only for the measured image IDs (KiCad 10.0.5, one measured dialog layout). The controller refuses another image ID. See `references/gui-update.md`. |
 | Mechanical fit (`pcb.py mechanical`) for the test fixture `mech-fit-a` | Supported for the fixture only. It uses proxy components. See `references/mechanical-fit.md`. |
 
@@ -101,6 +101,8 @@ See `references/runtime.md`. The option `--runtime auto|container|native` select
 - `scripts/mechanical.py`: the mechanical fit commands. It uses `scripts/mechanical_fit.py`, the geometry library. See `references/mechanical-fit.md`.
 - `templates/mech-fit-a/`: the mechanical fixture and its generator `make_fixture.py`.
 - `scripts/board_inventory.py`: the pcbnew worker that reads holes and placement in the container.
+- `scripts/place_footprints.py`: the pcbnew worker that moves, rotates and flips existing footprints in the container.
+- `scripts/sym_flatten.py`: flattens derived KiCad symbols with `extends` for `lib_symbols`.
 - `scripts/validate.py`, `scripts/project_io.py`, `scripts/identity.py`, `scripts/sexp.py`: accepted helpers. They are copies and do not change.
 - `contracts/`: the record schemas and the copy of their README.
 - `runtime/`: the build recipe with pinned versions.

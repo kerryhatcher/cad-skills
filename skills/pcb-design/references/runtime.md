@@ -23,6 +23,8 @@ The runtime is the local image `localhost/cad-skills-pcb:b6`, built from `runtim
 
 Run `uv run scripts/pcb.py env --project PROJECT` to measure the versions again.
 
+KiCad plans to remove the SWIG `pcbnew` module in version 11. Measure `place` and `route` again for each KiCad version.
+
 ## Image contents
 
 Do not install a package at run time. A probe with `uv run --with` is a package installation.

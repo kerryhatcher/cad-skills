@@ -586,6 +586,7 @@ technical_nouns:
   - word: "dimension drawing"
     inflections: ["dimension drawings"]
   - word: "project-local"
+  - word: "SWIG"
   - word: "Gerber"
   - word: "hash"
   - word: "impedance"
@@ -966,3 +967,7 @@ technical_verbs:
     part_of_speech: verb
     status: technical_verbs
     inflections: ["uploads", "uploaded"]
+  - word: "flatten"
+    part_of_speech: verb
+    status: technical_verbs
+    inflections: ["flattens", "flattened"]
