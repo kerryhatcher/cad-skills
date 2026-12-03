@@ -1,0 +1,20 @@
+[package]
+name = "ferriscad-core"
+description = "Shared library for FerrisCAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+reqwest = { version = "0.13.5", features = ["blocking", "form", "json"] }
+serde_json = "1.0"
+directories = "6"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"

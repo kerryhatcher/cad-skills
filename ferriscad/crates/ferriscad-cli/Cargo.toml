@@ -1,0 +1,18 @@
+[package]
+name = "ferriscad-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[[bin]]
+name = "ferriscad-cli"
+path = "src/main.rs"
+
+[dependencies]
+ferriscad-core = { version = "0.1.0", path = "../ferriscad-core" }
+
+[lints]
+workspace = true

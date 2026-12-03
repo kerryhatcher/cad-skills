@@ -1,0 +1,17 @@
+[package]
+name = "ferriscad-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+ferriscad-core = { version = "0.1.0", path = "../ferriscad-core" }
+rmcp = { version = "3.12.1", features = ["transport-io"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
