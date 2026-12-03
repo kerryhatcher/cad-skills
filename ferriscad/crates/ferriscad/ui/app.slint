@@ -1,0 +1,34 @@
+import { Button, LineEdit, TextEdit } from "std-widgets.slint";
+
+export component MainWindow inherits Window {
+    title: "FerrisCAD";
+    width: 800px;
+    height: 560px;
+    in property <string> version;
+    in-out property <string> result;
+    in-out property <bool> busy: false;
+    callback query(string);
+    callback search-cache(string);
+
+    VerticalLayout {
+        padding: 32px;
+        spacing: 12px;
+        Text { text: "FerrisCAD"; font-size: 28px; font-weight: 600; }
+        Text { text: "Version " + root.version; }
+        HorizontalLayout {
+            spacing: 8px;
+            part := LineEdit { placeholder-text: "DigiKey or manufacturer part number"; }
+            Button {
+                text: "Search cache";
+                enabled: !root.busy;
+                clicked => { root.search-cache(part.text); }
+            }
+            Button {
+                text: root.busy ? "Please wait" : "Get product";
+                enabled: !root.busy;
+                clicked => { root.query(part.text); }
+            }
+        }
+        TextEdit { text <=> root.result; read-only: true; vertical-stretch: 1; }
+    }
+}
