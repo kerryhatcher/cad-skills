@@ -26,11 +26,15 @@ Use the Blender 5.2.5 release with OptiX and FFmpeg. Run these commands from the
 
 ```sh
 OUT="$PWD/out/canmod"
+EXAMPLE="$PWD/examples/canmod-render"
 BLENDER=/path/to/blender-5.2.5/blender
-uv run examples/canmod-render/export.py "$OUT/source" "$OUT" --check-fit
-"$BLENDER" --factory-startup -b -t 6 --python-exit-code 1 --python examples/canmod-render/scene.py -- "$OUT"
-"$BLENDER" -b "$OUT/canmod.blend" -t 6 --python-exit-code 1 --python examples/canmod-render/render.py -- "$OUT"
-uv run examples/canmod-render/encode.py "$OUT"
+uv run "$EXAMPLE/export.py" "$OUT/source" "$OUT" --check-fit
+"$BLENDER" --factory-startup -b -t 6 --python-exit-code 1 --python "$EXAMPLE/scene.py" -- "$OUT"
+(
+  cd "$OUT" &&
+  "$BLENDER" -b canmod.blend -t 6 --python-exit-code 1 --python "$EXAMPLE/render.py" -- &&
+  uv run "$EXAMPLE/encode.py"
+)
 ```
 
-The scene script writes the editable Blend and a 1920 × 1080 still. The Blend contains the meshes and procedural materials. It has no external asset files. The animation script renders frames 1 to 65 at 1280 × 720. The encode script copies frame 65 for the hold. It copies frames 64 to 1 in reverse order. Then it makes an H.264 MP4 at 24 frames per second. The still uses 64 Cycles samples. The animation uses 16 samples and denoising. To resume a stopped render, add the next frame number after `$OUT` in the animation command.
+The scene script writes the editable Blend and a 1920 × 1080 still. The Blend contains the meshes and procedural materials. It has no external asset files. The animation script renders frames 1 to 65 at 1280 × 720. The encode script uses frame 65 for the hold. It uses frames 64 to 1 in reverse order. Then it makes an H.264 MP4 at 24 frames per second. The still uses 64 Cycles samples. The animation uses 16 samples and denoising. To resume a stopped render, add the next frame number after `--` in the animation command.

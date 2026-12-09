@@ -1,9 +1,11 @@
 import bpy
-import os
 import sys
+from pathlib import Path
 
 args = sys.argv[sys.argv.index('--') + 1:]
-root = args[0]
+frames = Path('frames')
+if frames.is_symlink() or any(path.is_symlink() for path in frames.glob('frame_*.png')):
+    raise ValueError('Remove symbolic links from the frame paths.')
 scene = bpy.context.scene
 prefs = bpy.context.preferences.addons['cycles'].preferences
 prefs.compute_device_type = 'OPTIX'
@@ -21,8 +23,8 @@ for frame in range(1, 86):
     if error > 1e-6:
         raise ValueError(f'The mirrored frame {frame} has an error of {error}.')
 print('Mirrored transforms: maximum error less than 1e-6', flush=True)
-os.makedirs(os.path.join(root, 'frames'), exist_ok=True)
-scene.frame_start = int(args[1]) if len(args) > 1 else 1
+frames.mkdir(exist_ok=True)
+scene.frame_start = int(args[0]) if args else 1
 scene.frame_end = 65
-scene.render.filepath = os.path.join(root, 'frames', 'frame_')
+scene.render.filepath = str((frames / 'frame_').resolve())
 bpy.ops.render.render(animation=True)

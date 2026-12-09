@@ -36,8 +36,14 @@ class RenderTest(unittest.TestCase):
             self.assertTrue((path / 'animation.blend').is_file())
             glb_blend = path / 'glb.blend'
             subprocess.run([BLENDER, '--factory-startup', '-b', '-t', '1', '--python-exit-code', '1', '--python', str(scene_script), '--', '--scale', '1', '--output', str(glb_blend), str(path / 'scene.glb')], check=True, stdout=subprocess.DEVNULL)
-            for output, extra in [('image.png', ['--frame', '1']), ('video.mp4', ['--start', '1', '--end', '2'])]:
-                subprocess.run(['uv', 'run', str(render_script), str(blend), str(path / output), '--blender', BLENDER, '--threads', '1', *extra], check=True, stdout=subprocess.DEVNULL)
+            bin_dir = path / 'bin'
+            bin_dir.mkdir()
+            blender = shutil.which(BLENDER)
+            self.assertIsNotNone(blender)
+            (bin_dir / 'blender').symlink_to(Path(blender).resolve())
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'])
+            for output, extra in [('image.png', ['--frame', '1']), ('video.mp4', ['--start', '2', '--end', '3'])]:
+                subprocess.run(['uv', 'run', str(render_script), str(blend), str(path / output), '--threads', '1', *extra], env=env, check=True, stdout=subprocess.DEVNULL)
                 self.assertGreater((path / output).stat().st_size, 100)
             inspect = path / 'inspect.py'
             inspect.write_text("import bpy, sys\nim = bpy.data.images.load(sys.argv[-1])\na = list(im.pixels)[0::4]\nassert max(a) > 0.05 and min(a) == 0, 'The small part is not visible'\n")
@@ -46,7 +52,7 @@ class RenderTest(unittest.TestCase):
             count = subprocess.check_output(['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', str(path / 'video.mp4')], text=True).strip()
             self.assertEqual(count, '2')
             existing = (path / 'image.png').read_bytes()
-            result = subprocess.run(['uv', 'run', str(render_script), str(blend), str(path / 'image.png'), '--blender', BLENDER], capture_output=True)
+            result = subprocess.run(['uv', 'run', str(render_script), str(blend), str(path / 'image.png')], env=env, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual((path / 'image.png').read_bytes(), existing)
 

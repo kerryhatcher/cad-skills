@@ -16,6 +16,38 @@ def arguments():
     return parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
 
 
+def import_part(path, scale):
+    before = set(bpy.data.objects)
+    stl = path.suffix.lower() == '.stl'
+    if stl:
+        bpy.ops.wm.stl_import(filepath=str(path))
+    else:
+        bpy.ops.import_scene.gltf(filepath=str(path))
+    imported = set(bpy.data.objects) - before
+    roots = [obj for obj in imported if obj.parent not in imported]
+    meshes = [obj for obj in imported if obj.type == 'MESH']
+    if not meshes:
+        raise ValueError(f'No mesh in {path.name}. Use a file with a mesh.')
+    if stl and len(meshes) == 1:
+        meshes[0].name = path.stem
+    for root in roots:
+        root.location *= scale
+        root.scale *= scale
+    return meshes
+
+
+def part_bounds(parts):
+    bpy.context.view_layer.update()
+    corners = [obj.matrix_world @ Vector(corner) for obj in parts for corner in obj.bound_box]
+    low = Vector(tuple(min(v[i] for v in corners) for i in range(3)))
+    high = Vector(tuple(max(v[i] for v in corners) for i in range(3)))
+    center = (low + high) / 2
+    span = max(high - low)
+    if not math.isfinite(span) or span <= 0:
+        raise ValueError('The mesh has no dimensions. Use a mesh with dimensions.')
+    return center, span
+
+
 def main():
     args = arguments()
     if not math.isfinite(args.scale) or args.scale <= 0:
@@ -30,32 +62,8 @@ def main():
         raise ValueError('Use a new Blend file for the output.')
     bpy.ops.object.select_all(action='SELECT')
     bpy.ops.object.delete(use_global=False)
-    parts = []
-    for path in inputs:
-        before = set(bpy.data.objects)
-        if path.suffix.lower() == '.stl':
-            bpy.ops.wm.stl_import(filepath=str(path))
-        else:
-            bpy.ops.import_scene.gltf(filepath=str(path))
-        imported = set(bpy.data.objects) - before
-        roots = [obj for obj in imported if obj.parent not in imported]
-        meshes = [obj for obj in imported if obj.type == 'MESH']
-        if not meshes:
-            raise ValueError(f'No mesh in {path.name}. Use a file with a mesh.')
-        if path.suffix.lower() == '.stl' and len(meshes) == 1:
-            meshes[0].name = path.stem
-        for root in roots:
-            root.location *= args.scale
-            root.scale *= args.scale
-        parts.extend(meshes)
-    bpy.context.view_layer.update()
-    corners = [obj.matrix_world @ Vector(corner) for obj in parts for corner in obj.bound_box]
-    low = Vector(tuple(min(v[i] for v in corners) for i in range(3)))
-    high = Vector(tuple(max(v[i] for v in corners) for i in range(3)))
-    center = (low + high) / 2
-    span = max(high - low)
-    if not math.isfinite(span) or span <= 0:
-        raise ValueError('The mesh has no dimensions. Use a mesh with dimensions.')
+    parts = [obj for path in inputs for obj in import_part(path, args.scale)]
+    center, span = part_bounds(parts)
     material = bpy.data.materials.new('Part material')
     material.diffuse_color = (0.34, 0.48, 0.62, 1)
     material.use_nodes = True
