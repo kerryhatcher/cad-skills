@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+OUTPUT_NAME = 'canmod.mp4'
+
 frames = Path('frames')
 if frames.is_symlink():
     raise ValueError('Use a directory for the frames.')
@@ -25,6 +27,6 @@ with tempfile.TemporaryDirectory(dir='.', prefix='.encode-') as folder:
     subprocess.run([
         'ffmpeg', '-v', 'error', '-xerror', '-framerate', '24',
         '-i', 'frame_%04d.png', '-frames:v', '169', '-c:v', 'libx264',
-        '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', 'canmod.mp4',
+        '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', OUTPUT_NAME,
     ], cwd=directory, check=True)
-    (directory / 'canmod.mp4').replace('canmod.mp4')
+    (directory / OUTPUT_NAME).replace(OUTPUT_NAME)
