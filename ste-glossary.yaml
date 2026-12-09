@@ -5,6 +5,44 @@
 #   ste100 check --glossary ste-glossary.yaml --text-type description FILE.txt
 name: cad-skills
 technical_nouns:
+  - word: "Blender"
+    inflections: []
+  - word: "Cycles"
+    inflections: []
+  - word: "EEVEE"
+    inflections: []
+  - word: "FFmpeg"
+    inflections: []
+  - word: "OptiX"
+    inflections: []
+  - word: "OpenUSD"
+    inflections: []
+  - word: "animation"
+    inflections: ["animations"]
+  - word: "frame rate"
+    inflections: ["frame rates"]
+  - word: "keyframe"
+    inflections: ["keyframes"]
+  - word: "render"
+    inflections: ["renders"]
+  - word: "bpy"
+    inflections: []
+  - word: "XBF"
+    inflections: []
+  - word: "MP4"
+    inflections: []
+  - word: "H.264"
+    inflections: []
+  - word: "shader"
+    inflections: ["shaders"]
+  - word: "path tracer"
+    inflections: ["path tracers"]
+  - word: "USD stage"
+    inflections: ["USD stages"]
+  - word: "hard link"
+    inflections: ["hard links"]
+  - word: "libx264"
+    inflections: []
   - word: "concave corner"
     inflections: ["concave corners"]
   - word: "tool compatibility"
