@@ -9,7 +9,7 @@
   <a href="https://github.com/kerryhatcher/cad-skills/actions/workflows/test.yml"><img src="https://github.com/kerryhatcher/cad-skills/actions/workflows/test.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/version-1.6.0-2563EB.svg" alt="Version 1.6.0">
-  <img src="https://img.shields.io/badge/skills-8-06B6D4.svg" alt="8 skills">
+  <img src="https://img.shields.io/badge/skills-9-06B6D4.svg" alt="9 skills">
   <img src="https://img.shields.io/badge/docs-ASD--STE100-1E3A5F.svg" alt="Documentation in ASD-STE100 Simplified Technical English">
 </p>
 
@@ -42,8 +42,9 @@
 - **💪 Strength check** — A linear static FEA gives safety factors for printed Prusament and Jessie materials.
 - **🖨️ Print ready** — The agent compares print orientations, then slices with PrusaSlicer and no GUI.
 - **🔌 PCB work** — The agent edits KiCad projects, runs tests and reviews, and makes fabrication and assembly packages.
-- **📦 Zero setup** — Each script has a [PEP 723](https://peps.python.org/pep-0723/) header. `uv run` installs the dependencies.
-- **🧩 Independent skills** — Each skill operates alone. Install one skill or all eight.
+- **📦 Python setup** — `uv run` installs Python dependencies from [PEP 723](https://peps.python.org/pep-0723/) headers. Install the external tools for each skill.
+- **🎬 Product images and video** — The agent uses Blender to render still images and animations from CAD models.
+- **🧩 Independent skills** — Each skill operates alone. Install the skills for your task.
 
 ## 🚀 Quick start
 
@@ -91,6 +92,14 @@ For a printed part, use these four skills in this sequence:
 3. **Calculate the strength** with the same build direction (`structural-analysis`).
 4. **Slice** the part (`prusaslicer`).
 
+### Product images and video
+
+| Skill | Function |
+|---|---|
+| [`cad-render`](skills/cad-render/SKILL.md) | Set up a Blender scene from CAD meshes. Render product stills and assembly animations. |
+
+See the [render tool comparison](docs/cad-render-tools.md) and the [CanMod example](examples/canmod-render/).
+
 ### Circuit boards
 
 | Skill | Function |
@@ -108,7 +117,7 @@ A package with status `unqualified` does not establish supplier acceptance or a 
 
 ### Claude Code plugin
 
-This repository is a Claude Code plugin marketplace. It supplies the plugin `cad-skills` with all eight skills.
+This repository is a Claude Code plugin marketplace. The plugin `cad-skills` includes all the skills.
 
 ```
 /plugin marketplace add kerryhatcher/cad-skills
@@ -139,6 +148,8 @@ npx skills add kerryhatcher/cad-skills --list
 | [uv](https://docs.astral.sh/uv/) | Latest | All skills. It downloads CadQuery when necessary. |
 | Node.js | 22.20 | The `skills` CLI only. |
 | [PrusaSlicer](https://www.prusa3d.com/page/prusaslicer_424/) | 2.8 | The `prusaslicer` skill only. On Linux: `flatpak install flathub com.prusa3d.PrusaSlicer`. |
+| [Blender](https://www.blender.org/download/) | 5.2 LTS | The `cad-render` skill. |
+| [FFmpeg](https://ffmpeg.org/download.html) | With `libx264` | MP4 output from the `cad-render` skill. |
 
 ## 🛠️ Usage
 
